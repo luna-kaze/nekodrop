@@ -10,6 +10,7 @@ pub mod linked_devices;
 pub mod firmware;
 pub mod history;
 pub mod identity;
+pub mod identity_provider;
 pub mod l10n;
 mod l10n_strings;
 pub mod media_and_folders;
