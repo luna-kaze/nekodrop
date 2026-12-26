@@ -497,14 +497,13 @@ pub fn alt_dsid(blob: &[u8]) -> Option<String> {
 #[derive(Default)]
 pub(crate) struct Snapshot {
     pub(crate) record: Option<Vec<u8>>,
-    pub(crate) contact: bool,
+    pub(crate) relationship: peer::Relationship,
 }
 
 pub(crate) fn snapshot(sender: Option<&[u8]>, certs: &[CertificateDer<'_>]) -> Option<Snapshot> {
     let record = record();
     let relationship = peer::classify(certs, sender, record.as_deref());
-    let contact = relationship.known();
-    (contact || allowed(None)).then_some(Snapshot { record, contact })
+    (relationship.known() || allowed(None)).then_some(Snapshot { record, relationship })
 }
 
 /// Missing credentials must not silently change Contacts Only to Everyone.

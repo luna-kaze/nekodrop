@@ -140,7 +140,7 @@ pub(super) fn sharing_id(certs: &[CertificateDer<'_>]) -> Option<String> {
         if der.is_empty() || der.len() > 65536 {
             return None;
         }
-        let mut context = ptr::null_mut();
+        let mut context: *mut CERT_CONTEXT = ptr::null_mut();
         let output = if i == 0 {
             &mut context as *mut _
         } else {
