@@ -316,12 +316,7 @@ impl Inner {
         }
         events.say("peer", serde_json::json!({
             "id": key, "targetId": p.target_id, "name": p.name,
-            "appleRelationship": match identity.relationship {
-                crate::identity::peer::Relationship::SameAccount => "sameAccount",
-                crate::identity::peer::Relationship::Contact => "contact",
-                crate::identity::peer::Relationship::Stranger => "stranger",
-                crate::identity::peer::Relationship::Unknown => "unknown",
-            },
+            "appleRelationship": identity.relationship.label(),
             "model": p.model, "address": p.address.to_string(),
         }));
     }

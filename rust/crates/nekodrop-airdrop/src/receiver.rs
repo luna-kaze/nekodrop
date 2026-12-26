@@ -600,7 +600,7 @@ async fn serve_tls(
                     break;
                 };
                 if path == "/Discover" {
-                    let sc = if snapshot.contact { 200 } else { 100 };
+                    let sc = if snapshot.relationship.known() { 200 } else { 100 };
                     let reply = identity_plist(&settings, Some(sc), snapshot.record);
                     if answer(&mut conn, &reply, false).await.is_err() {
                         break;
@@ -748,7 +748,7 @@ async fn handle_ask<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin>(
             kind: "public.plain-text".into(),
         });
     }
-    let contact = snapshot.contact;
+    let relationship = snapshot.relationship;
     let tid = match ask.get("TransferID") {
         Some(PlistValue::Dictionary(d)) => d.get("id").and_then(|v| v.as_string()).map(str::to_string),
         Some(PlistValue::String(s)) => Some(s.clone()),
@@ -778,13 +778,13 @@ async fn handle_ask<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin>(
         }
     }
     let waits = settings.lock().unwrap_or_else(|e| e.into_inner()).ask;
-    let (acc, rx_opt) = incoming.open(
+    let (acc, rx_opt) = incoming.open_with_identity(
         sender_val,
         model_val,
         &files,
         &urls,
         waits,
-        contact,
+        relationship,
         icon,
         Some(peer_ip.to_string()),
     );

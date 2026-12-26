@@ -59,14 +59,23 @@ impl ClientCertVerifier for RequestProof {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Relationship {
+    #[default]
     Unknown,
     Stranger,
     Contact,
     SameAccount,
 }
 impl Relationship {
+    pub(crate) fn label(self) -> &'static str {
+        match self {
+            Self::Unknown => "unknown",
+            Self::Stranger => "stranger",
+            Self::Contact => "contact",
+            Self::SameAccount => "sameAccount",
+        }
+    }
     pub(crate) fn known(self) -> bool {
         matches!(self, Self::Contact | Self::SameAccount)
     }
