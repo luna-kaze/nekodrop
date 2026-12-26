@@ -16,6 +16,10 @@ use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
 
+#[cfg(windows)]
+mod apple_trust;
+pub(crate) mod peer;
+
 const CERTIFICATE: &str = "certificate.self-signed.pem";
 const KEY: &str = "key.self-signed.pem";
 
@@ -496,11 +500,11 @@ pub(crate) struct Snapshot {
     pub(crate) contact: bool,
 }
 
-pub(crate) fn snapshot(sender: Option<&[u8]>) -> Option<Snapshot> {
-    allowed(sender).then(|| Snapshot {
-        record: record(),
-        contact: false,
-    })
+pub(crate) fn snapshot(sender: Option<&[u8]>, certs: &[CertificateDer<'_>]) -> Option<Snapshot> {
+    let record = record();
+    let relationship = peer::classify(certs, sender, record.as_deref());
+    let contact = relationship.known();
+    (contact || allowed(None)).then_some(Snapshot { record, contact })
 }
 
 /// Missing credentials must not silently change Contacts Only to Everyone.
@@ -624,8 +628,12 @@ pub fn server_config(keys_dir: &Path) -> Result<Arc<ServerConfig>, IdentityError
     }
     let builder = ServerConfig::builder_with_provider(provider())
         .with_safe_default_protocol_versions()
-        .map_err(|e| IdentityError(e.to_string()))?
-        .with_no_client_auth();
+        .map_err(|e| IdentityError(e.to_string()))?;
+    let builder = if apple().is_some() {
+        builder.with_client_cert_verifier(Arc::new(peer::RequestProof))
+    } else {
+        builder.with_no_client_auth()
+    };
     if let Some(apple) = apple().filter(|a| a.tpm) {
         let resolver = rustls::sign::SingleCertAndKey::from(apple.tpm_certified_key()?);
         return Ok(Arc::new(tune_server(
@@ -648,6 +656,7 @@ pub fn server_config(keys_dir: &Path) -> Result<Arc<ServerConfig>, IdentityError
 fn tune_server(mut c: ServerConfig) -> ServerConfig {
     c.max_fragment_size = None;
     c.send_tls13_tickets = 0;
+    c.session_storage = Arc::new(rustls::server::NoServerSessionStorage {});
     c
 }
 

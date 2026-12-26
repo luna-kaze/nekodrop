@@ -588,10 +588,11 @@ async fn serve_tls(
                         break;
                     }
                 };
+                let certs = conn.io.get_ref().1.peer_certificates().unwrap_or_default().to_vec();
                 let checked = tokio::task::spawn_blocking(move || {
                     let dict = plist::from_bytes::<PlistValue>(&body).ok()
                         .and_then(|v| v.into_dictionary()).unwrap_or_default();
-                    let result = identity::snapshot(dict.get("SenderRecordData").and_then(|v| v.as_data()));
+                    let result = identity::snapshot(dict.get("SenderRecordData").and_then(|v| v.as_data()), &certs);
                     (dict, result)
                 }).await;
                 let Ok((dict, Some(snapshot))) = checked else {
