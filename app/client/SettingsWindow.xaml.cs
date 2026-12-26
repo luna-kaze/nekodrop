@@ -18,7 +18,6 @@ public partial class SettingsWindow : Window
 {
     static App A => App.Instance;
     string? _customFolder;
-    readonly List<string> _trusted;
     List<DefaultTarget> _defaultTargets = [];
     bool _modeEdited;
     bool _dockEdited;
@@ -138,8 +137,6 @@ public partial class SettingsWindow : Window
         BuildAccents(s.Accent);
         (s.HubIcon switch { "desktop" => HubDesktop, "laptop" => HubLaptop, _ => HubAuto }).IsChecked = true;
         (TrayGlyph.Chosen(s.TrayIcon) ? TrayMono : TrayColour).IsChecked = true;
-        _trusted = [.. s.AlwaysAccept];
-        ShowTrusted();
         var mode = A.QuickModes.Requested ?? (string?)A.Service.Last?["mode"] ?? "concurrent";
         ModeConcurrent.IsChecked = mode == "concurrent";
         ModeOnDemand.IsChecked = mode == "ondemand";
@@ -404,48 +401,6 @@ public partial class SettingsWindow : Window
 
     // ----------------------------------------------------- always accept
 
-    /// <summary>
-    /// The list could only shrink: nothing added to it (#45). Offers the
-    /// senders that asked lately, by the same name and model the check uses.
-    /// </summary>
-    void TrustedAdd_Click(object sender, RoutedEventArgs e)
-    {
-        var menu = new ContextMenu { PlacementTarget = TrustedAdd, Placement = System.Windows.Controls.Primitives.PlacementMode.Bottom };
-        if (TryFindResource("WinContextMenu") is Style menuStyle) menu.Style = menuStyle;
-        var itemStyle = TryFindResource("WinMenuItem") as Style;
-        foreach (var key in A.Settings.RecentSenders.Where(k => !_trusted.Contains(k)))
-        {
-            var item = new MenuItem { Header = key.Replace("|", " · ") };
-            if (itemStyle is not null) item.Style = itemStyle;
-            item.Click += (_, _) => { _trusted.Add(key); ShowTrusted(); };
-            menu.Items.Add(item);
-        }
-        if (menu.Items.Count == 0)
-        {
-            var empty = new MenuItem { Header = L.T("set.trustedAddNone"), IsEnabled = false };
-            if (itemStyle is not null) empty.Style = itemStyle;
-            menu.Items.Add(empty);
-        }
-        menu.IsOpen = true;
-    }
-
-    void ShowTrusted()
-    {
-        TrustedTitle.Text = L.F("set.trustedCount", _trusted.Count);
-        TrustedEmpty.Visibility = _trusted.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
-        TrustedList.Children.Clear();
-        foreach (var t in _trusted)
-        {
-            var row = new DockPanel { Margin = new Thickness(0, 4, 0, 0) };
-            var remove = new Button { Style = (Style)FindResource("WinButton"), Content = L.T("set.remove"), Padding = new Thickness(10, 4, 10, 4) };
-            remove.Click += (_, _) => { _trusted.Remove(t); ShowTrusted(); };
-            DockPanel.SetDock(remove, Dock.Right);
-            row.Children.Add(remove);
-            row.Children.Add(new TextBlock { Text = t.Replace("|", " · "), FontSize = 13, VerticalAlignment = VerticalAlignment.Center, TextTrimming = TextTrimming.CharacterEllipsis });
-            TrustedList.Children.Add(row);
-        }
-    }
-
     // ------------------------------------------------------------ the card
 
     /// <summary>A row of the card or model list.</summary>
@@ -660,7 +615,6 @@ public partial class SettingsWindow : Window
         var languageChanged = language != s.Language;
         s.Language = language;
         s.DefaultDevices = DefaultDevices.Save(_defaultTargets);
-        s.AlwaysAccept = [.. _trusted];
         var hubIcon = HubDesktop.IsChecked == true ? "desktop" : HubLaptop.IsChecked == true ? "laptop" : "auto";
         var hubChanged = hubIcon != s.HubIcon;
         s.HubIcon = hubIcon;

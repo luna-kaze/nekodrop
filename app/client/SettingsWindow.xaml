@@ -357,17 +357,6 @@
               </DockPanel>
             </StackPanel>
           </Border>
-          <Border Style="{StaticResource CardPad}">
-            <StackPanel>
-              <DockPanel>
-                <Button x:Name="TrustedAdd" DockPanel.Dock="Right" Style="{DynamicResource WinButton}" Content="{local:T set.trustedAdd}"
-                        Padding="10,4,10,4" Click="TrustedAdd_Click"/>
-                <TextBlock x:Name="TrustedTitle" Style="{StaticResource T13S}" VerticalAlignment="Center"/>
-              </DockPanel>
-              <TextBlock x:Name="TrustedEmpty" Text="{local:T set.trustedNone}" Style="{StaticResource Dim11}" FontSize="12" Margin="0,8,0,0"/>
-              <StackPanel x:Name="TrustedList" Margin="0,4,0,0"/>
-            </StackPanel>
-          </Border>
         </StackPanel>
 
         <!-- Apple ID and Contacts Only -->
