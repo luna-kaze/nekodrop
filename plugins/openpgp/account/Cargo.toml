@@ -11,3 +11,7 @@ p256 = { version = "0.14", features = ["pkcs8"] }
 rand = "0.10"
 zeroize = "1.8"
 hex = "0.4"
+
+[target.'cfg(windows)'.dependencies]
+nekodrop-appleid-tpm = { path = "../../../rust/crates/nekodrop-appleid-tpm" }
+rustls-cng = { version = "0.8", default-features = false }
