@@ -213,7 +213,23 @@ impl Incoming {
         files: &[Announced],
         urls: &[String],
         waits: bool,
-        contact: bool,
+        _legacy_contact: bool,
+        icon: String,
+        address: Option<String>,
+    ) -> (Arc<Accepted>, Option<oneshot::Receiver<bool>>) {
+        self.open_with_identity(sender, model, files, urls, waits,
+            crate::identity::peer::Relationship::Unknown, icon, address)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn open_with_identity(
+        &self,
+        sender: Value,
+        model: Value,
+        files: &[Announced],
+        urls: &[String],
+        waits: bool,
+        relationship: crate::identity::peer::Relationship,
         icon: String,
         address: Option<String>,
     ) -> (Arc<Accepted>, Option<oneshot::Receiver<bool>>) {
@@ -232,7 +248,7 @@ impl Incoming {
         self.events.say(
             "asked",
             json!({"id": key, "sender": sender, "model": model, "files": fl, "links": urls.len(), "urls": urls,
-                   "contact": contact, "icon": icon, "total": total, "waits": waits, "peer": address, "address": address}),
+                   "contact": relationship.known(), "appleRelationship": relationship.label(), "icon": icon, "total": total, "waits": waits, "peer": address, "address": address}),
         );
         (acc, rx)
     }
