@@ -1166,11 +1166,11 @@ export class SettingsView {
     const present = !!id?.signedIn;
     const body = h('div');
 
-    const everyone = modeCard(t('aid.everyone'), t('aid.everyoneHint'), d.receive !== 'contacts' || !present, () => {
+    const everyone = modeCard(t('aid.everyone'), t('aid.everyoneHint'), d.receive !== 'contacts', () => {
       d.receive = 'everyone';
       checkModeCards([everyone, contacts], everyone);
     });
-    const contacts = modeCard(t('aid.contacts'), t('aid.contactsHint'), d.receive === 'contacts' && present, () => {
+    const contacts = modeCard(t('aid.contacts'), t('aid.contactsHint'), d.receive === 'contacts', () => {
       if (!present) return;
       d.receive = 'contacts';
       checkModeCards([everyone, contacts], contacts);
@@ -1215,7 +1215,6 @@ export class SettingsView {
       if (!window.confirm(t('aid.signOutAsk'))) return;
       try {
         await appleIdSignOut();
-        if (d.receive === 'contacts') d.receive = 'everyone';
         void this.loadBundle();
       } catch (err) {
         this.say(errorText(err), 'error', 4000);
@@ -2600,7 +2599,6 @@ export class SettingsView {
     d.hotkeyKeys = this.hotkeyKeys;
     d.relayRules = this.relayRules.map((r) => ({ from: serializeEnd(r.from), to: serializeEnd(r.to) }));
     // Contacts Only needs an identity (AppleIdentity.Present).
-    if (!d.appleIdOn || !this.bundle.appleIdentity?.signedIn) d.receive = d.receive === 'off' ? 'off' : 'everyone';
     return this.patchOf(d);
   }
 
