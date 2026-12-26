@@ -1,0 +1,217 @@
+// SPDX-License-Identifier: GPL-2.0-only
+//! In-memory full TLS 1.3 handshake. Both parties pre-pin the other's freshly
+//! generated test certificate. No trust-on-first-use or production key store.
+use nekodrop_openpgp_account::{
+    create,
+    device::{sign_update, Change},
+    RecoveryCode,
+};
+use open_transfer_identity::*;
+use pgp::{
+    composed::{Deserializable, SignedPublicKey, SignedPublicSubKey},
+    crypto::public_key::PublicKeyAlgorithm,
+    packet::PublicSubkey,
+    ser::Serialize,
+    types::{Ed25519PublicParams, KeyDetails, KeyVersion, PublicParams, Timestamp},
+};
+use rustls::{
+    pki_types::{CertificateDer, PrivatePkcs8KeyDer},
+    ClientConfig, ClientConnection, Connection, RootCertStore, ServerConfig, ServerConnection,
+};
+use std::{
+    io::{Read, Write},
+    sync::Arc,
+};
+
+struct Endpoint {
+    cert: CertificateDer<'static>,
+    key: PrivatePkcs8KeyDer<'static>,
+    presentation: Vec<u8>,
+    account: Fingerprint,
+}
+fn v6(key: &impl KeyDetails) -> Fingerprint {
+    Fingerprint::V6(key.fingerprint().as_bytes().try_into().unwrap())
+}
+fn endpoint() -> Endpoint {
+    let code = RecoveryCode::generate();
+    let enrollment = create(&code).unwrap();
+    let mut public = SignedPublicKey::from_bytes(&enrollment.certificate[..]).unwrap();
+    let key = rcgen::KeyPair::generate_for(&rcgen::PKCS_ED25519).unwrap();
+    let cert = rcgen::CertificateParams::new(vec!["peer.invalid".into()])
+        .unwrap()
+        .self_signed(&key)
+        .unwrap()
+        .der()
+        .clone();
+    let params = Ed25519PublicParams::try_from_reader(key.public_key_raw()).unwrap();
+    let device = PublicSubkey::new(
+        KeyVersion::V6,
+        PublicKeyAlgorithm::Ed25519,
+        Timestamp::now(),
+        None,
+        PublicParams::Ed25519(params),
+    )
+    .unwrap();
+    let sig = sign_update(
+        &enrollment.recovery,
+        &enrollment.fingerprint,
+        &code,
+        &device,
+        &device.fingerprint().to_string(),
+        Change::AuthorizeUntil(Timestamp::now().as_secs() + 3600),
+    )
+    .unwrap();
+    let fp = v6(&device);
+    public
+        .public_subkeys
+        .push(SignedPublicSubKey::new(device, vec![sig]));
+    public.verify_bindings().unwrap();
+    let presentation = Presentation {
+        device: fp,
+        certificate: &public.to_bytes().unwrap(),
+    }
+    .encode()
+    .unwrap();
+    Endpoint {
+        cert,
+        key: key.serialize_der().into(),
+        presentation,
+        account: v6(&public.primary_key),
+    }
+}
+fn roots(peer: &Endpoint) -> RootCertStore {
+    let mut roots = RootCertStore::empty();
+    roots.add(peer.cert.clone()).unwrap();
+    roots
+}
+fn pump(from: &mut Connection, to: &mut Connection) {
+    let mut wire = Vec::new();
+    while from.wants_write() {
+        from.write_tls(&mut wire).unwrap();
+    }
+    let mut bytes = wire.as_slice();
+    while !bytes.is_empty() {
+        assert!(to.read_tls(&mut bytes).unwrap() > 0);
+        to.process_new_packets().unwrap();
+    }
+}
+struct Session(Connection);
+impl MutualTls for Session {
+    fn peer_spki(&self, required: &[u8]) -> Result<&[u8], Error> {
+        let c = &self.0;
+        if c.is_handshaking()
+            || c.protocol_version() != Some(rustls::ProtocolVersion::TLSv1_3)
+            || c.handshake_kind() != Some(rustls::HandshakeKind::Full)
+            || c.alpn_protocol() != Some(required)
+        {
+            return Err(Error::Transport);
+        }
+        let [leaf] = c.peer_certificates().ok_or(Error::Transport)? else {
+            return Err(Error::Transport);
+        };
+        let (remaining, cert) =
+            x509_parser::parse_x509_certificate(leaf.as_ref()).map_err(|_| Error::Transport)?;
+        if !remaining.is_empty() {
+            return Err(Error::Transport);
+        }
+        Ok(cert.public_key().raw)
+    }
+}
+// Accept only the exact, newly created fixture bytes. This does not attempt to
+// resolve arbitrary certificates or to synchronize revocations.
+impl CertificateValidator for Endpoint {
+    fn validate(&self, peer: &Presentation<'_>, now: u64) -> Result<ValidBinding, Error> {
+        if peer.certificate != Presentation::decode(&self.presentation)?.certificate {
+            return Err(Error::Certificate);
+        }
+        let cert = SignedPublicKey::from_bytes(peer.certificate).map_err(|_| Error::Certificate)?;
+        cert.verify_bindings().map_err(|_| Error::Certificate)?;
+        let [device] = cert.public_subkeys.as_slice() else {
+            return Err(Error::Binding);
+        };
+        let [sig] = device.signatures.as_slice() else {
+            return Err(Error::Binding);
+        };
+        if !sig.key_flags().authentication() {
+            return Err(Error::Binding);
+        }
+        let PublicParams::Ed25519(params) = device.key.public_params() else {
+            return Err(Error::Binding);
+        };
+        // RFC 8410 Ed25519 SPKI prefix. No algorithm parameters.
+        let mut spki = vec![0x30, 0x2a, 0x30, 5, 6, 3, 0x2b, 0x65, 0x70, 3, 0x21, 0];
+        spki.extend_from_slice(params.key.as_bytes());
+        let start = u64::from(device.key.created_at().as_secs());
+        let lifetime = sig
+            .key_expiration_time()
+            .and_then(|d| d.as_secs())
+            .ok_or(Error::Expired)?;
+        Ok(ValidBinding {
+            account: v6(&cert.primary_key),
+            device: v6(&device.key),
+            spki,
+            valid_from: start,
+            valid_until: start + u64::from(lifetime),
+            last_refresh: Some(now),
+        })
+    }
+}
+
+#[test]
+fn both_roles_require_the_key_on_this_connection() {
+    let a = endpoint();
+    let b = endpoint();
+    let mut client = ClientConfig::builder_with_protocol_versions(&[&rustls::version::TLS13])
+        .with_root_certificates(roots(&b))
+        .with_client_auth_cert(vec![a.cert.clone()], a.key.clone_key().into())
+        .unwrap();
+    let verifier = rustls::server::WebPkiClientVerifier::builder(Arc::new(roots(&a)))
+        .build()
+        .unwrap();
+    let mut server = ServerConfig::builder_with_protocol_versions(&[&rustls::version::TLS13])
+        .with_client_cert_verifier(verifier)
+        .with_single_cert(vec![b.cert.clone()], b.key.clone_key().into())
+        .unwrap();
+    client.alpn_protocols = vec![ALPN.to_vec()];
+    server.alpn_protocols = client.alpn_protocols.clone();
+    server.send_tls13_tickets = 0;
+    let mut c = Session(
+        ClientConnection::new(Arc::new(client), "peer.invalid".try_into().unwrap())
+            .unwrap()
+            .into(),
+    );
+    let mut s = Session(ServerConnection::new(Arc::new(server)).unwrap().into());
+    for _ in 0..8 {
+        pump(&mut c.0, &mut s.0);
+        pump(&mut s.0, &mut c.0);
+        if !c.0.is_handshaking() && !s.0.is_handshaking() {
+            break;
+        }
+    }
+    fn exchange(tx: &mut Session, rx: &mut Session, sender: &Endpoint, receiver: &Endpoint) {
+        tx.0.writer().write_all(&sender.presentation).unwrap();
+        pump(&mut tx.0, &mut rx.0);
+        let mut frame = vec![0; sender.presentation.len()];
+        rx.0.reader().read_exact(&mut frame).unwrap();
+        let policy = Policy {
+            local: receiver.account,
+            verified_contacts: &[sender.account],
+            contacts_only: true,
+            auto_own: true,
+            auto_contacts: false,
+            max_age: 3600,
+        };
+        let now = Timestamp::now().as_secs().into();
+        assert_eq!(
+            evaluate(rx, sender, &frame, now, &policy),
+            Ok((Relationship::Contact, Decision::Prompt))
+        );
+        // Another correctly bound certificate does not prove possession on this channel.
+        assert_eq!(
+            evaluate(rx, receiver, &receiver.presentation, now, &policy),
+            Err(Error::Binding)
+        );
+    }
+    exchange(&mut c, &mut s, &a, &b);
+    exchange(&mut s, &mut c, &b, &a);
+}
