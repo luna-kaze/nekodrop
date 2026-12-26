@@ -21,8 +21,10 @@ public sealed partial class App
         // Public Xiaomi mode has no account/contact identity, so only the
         // user's explicit "everyone" auto-accept choice accepts it unasked.
         if (publicXiaomi) return mode == "everyone";
+        // The legacy remembered argument is deliberately ignored. Old settings
+        // contain display names, not verified device identities.
         return (!untrustedName || trusted) &&
-               (!waits || hasRelay || mode == "everyone" || mode == "contacts" && (isContact || trusted) || remembered);
+               (!waits || hasRelay || mode == "everyone" || mode == "contacts" && (isContact || trusted));
     }
 
     /* How long a peer that is no longer being seen stays on the list, greyed out:
@@ -249,7 +251,8 @@ public sealed partial class App
                 var linkCount = (int?)o["links"] ?? 0;
                 var urls = o["urls"] as JsonArray;
                 var waits = (bool?)o["waits"] ?? true;
-                var isContact = (bool?)o["contact"] == true;
+                var isContact = IsAirDropRequestId(id) &&
+                    ((string?)o["appleRelationship"] is "contact" or "sameAccount");
                 var preview = MediaHelper.PrepareToastPreview((string?)o["icon"]);
                 var what = Describe(files, linkCount, urls);
                 if (isQuickShare)
@@ -260,15 +263,6 @@ public sealed partial class App
                 }
                 _askSender[id] = sender;
                 if (!string.IsNullOrEmpty(preview)) _askIcon[id] = preview;
-                var key = $"{sender}|{model}";
-                // Remembered for Settings > Always accept from > Add (#45).
-                if (!untrustedName && Settings.RecentSenders.FirstOrDefault() != key)
-                {
-                    Settings.RecentSenders.Remove(key);
-                    Settings.RecentSenders.Insert(0, key);
-                    if (Settings.RecentSenders.Count > 8) Settings.RecentSenders.RemoveRange(8, Settings.RecentSenders.Count - 8);
-                    Settings.Save();
-                }
                 /* Relay: only the two chosen devices; anyone else is a normal receive. */
                 var relayTo = untrustedName ? null : Relay.TargetFor(WorkingRelayRules, Relay.ProtocolOf(id), (string?)o["peer"], sender);
                 if (relayTo is not null)
@@ -277,7 +271,7 @@ public sealed partial class App
                     EngineLog($"relay: a rule sends {sender}'s files on to {relayTo.Label}");
                 }
                 var autoAccept = ShouldAutoAcceptOffer(Settings.AutoAcceptMode, LocalSendEngine.IsRequest(id),
-                    untrustedName, trusted, waits, relayTo is not null, isContact, Settings.AlwaysAccept.Contains(key),
+                    untrustedName, trusted, waits, relayTo is not null, isContact, false,
                     publicXiaomi);
                 var peerId = (string?)o["peer"];
                 var r = new Request
@@ -310,7 +304,7 @@ public sealed partial class App
                     if (!HasForegroundTransferWindow)
                         Shell.AskToast(
                             id, sender, what, preview,
-                            allowAlways: !untrustedName,
+                            allowAlways: false,
                             protocol: RequestProtocolName(id));
                 }
                 break;

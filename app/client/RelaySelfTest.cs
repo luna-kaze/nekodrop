@@ -18,7 +18,10 @@ internal static class RelaySelfTest
             if (Relay.Blocker(new(localSend, airDrop), settings) != L.T("relay.localSendSource") ||
                 Relay.Blocker(new(airDrop, localSend), settings) != "")
                 throw new InvalidOperationException("LocalSend can be a relay destination but cannot authorize an incoming relay");
-            if (App.ShouldAutoAcceptOffer("off", true, true, false, true, false, false, true) ||
+            if (App.ShouldAutoAcceptOffer("off", false, false, false, true, false, false, true) ||
+                App.ShouldAutoAcceptOffer("contacts", false, false, false, true, false, false, true) ||
+                !App.ShouldAutoAcceptOffer("contacts", false, false, false, true, false, true, false) ||
+                App.ShouldAutoAcceptOffer("off", true, true, false, true, false, false, true) ||
                 App.ShouldAutoAcceptOffer("contacts", true, true, false, true, false, true, true) ||
                 !App.ShouldAutoAcceptOffer("everyone", true, true, false, true, false, false, false) ||
                 App.ShouldAutoAcceptOffer("everyone", false, true, false, true, false, false, false) ||

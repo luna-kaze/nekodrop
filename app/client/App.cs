@@ -566,15 +566,7 @@ public sealed partial class App : Application
             case "answer":
                 var id = q["id"] ?? "";
                 var accept = q["accept"] == "1";
-                if (accept && q["always"] == "1" && !Protocols.IsUntrustedRequest(id) && _requests.TryGetValue(id, out var req))
-                {
-                    var key = $"{req.Sender}|{req.Model}";
-                    if (!Settings.AlwaysAccept.Contains(key))
-                    {
-                        Settings.AlwaysAccept.Add(key);
-                        Settings.Save();
-                    }
-                }
+                // Even a pre-upgrade toast can grant only one transfer.
                 Answer(id, accept);
                 break;
             case "update":

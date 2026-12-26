@@ -422,7 +422,6 @@ export class SettingsView {
   private savedTimer = 0;
 
   // edit state
-  private trusted: string[];
   private defaultTargets: DefaultTargetDto[];
   private relayRules: { from: RelayEnd; to: RelayEnd }[];
   private hotkeyKeys: string;
@@ -468,7 +467,6 @@ export class SettingsView {
     this.svc = serviceFrom(this.bundle, state);
     this.svcSaved = { ...this.svc };
     this.warmStandby = this.readWarmStandby();
-    this.trusted = [...(this.draft.alwaysAccept ?? [])];
     this.defaultTargets = [...(this.bundle.defaultTargets ?? [])];
     this.relayRules = this.loadRules(this.bundle.relayRules ?? this.draft.relayRules ?? []);
     this.hotkeyKeys = this.draft.hotkeyKeys || DEFAULT_HOTKEY;
@@ -537,7 +535,6 @@ export class SettingsView {
       // Nothing edited: follow outside changes (tray, AirDrop mark, another window).
       this.saved = structuredClone(state.settings);
       this.draft = structuredClone(state.settings);
-      this.trusted = [...(this.draft.alwaysAccept ?? [])];
       this.hotkeyKeys = this.draft.hotkeyKeys || DEFAULT_HOTKEY;
     }
     this.fillDefaultChoices();
@@ -577,7 +574,6 @@ export class SettingsView {
       this.svc = serviceFrom(b, this.state);
       this.svcSaved = { ...this.svc };
       this.warmStandby = this.readWarmStandby();
-      this.trusted = [...(this.draft.alwaysAccept ?? [])];
       this.defaultTargets = [...(b.defaultTargets ?? [])];
       this.relayRules = this.loadRules(b.relayRules ?? []);
       this.hotkeyKeys = this.draft.hotkeyKeys || DEFAULT_HOTKEY;
@@ -1158,35 +1154,6 @@ export class SettingsView {
       ),
     ];
 
-    // Always accept from (#45: the list can grow from recent senders).
-    const add = h('button.nd-btn', { type: 'button', style: 'padding:4px 10px' }, t('set.trustedAdd'));
-    add.addEventListener('click', () => {
-      const recent = (d.recentSenders ?? this.extras().recentSenders ?? []).filter((k) => !this.trusted.includes(k));
-      showContextMenu(
-        recent.length
-          ? recent.map((key) => ({
-              label: key.replace(/\|/g, ' · '),
-              onClick: () => {
-                this.trusted.push(key);
-                this.renderPage();
-              },
-            }))
-          : [{ label: t('set.trustedAddNone'), enabled: false, onClick: () => undefined }],
-        add,
-      );
-    });
-    const list = h('div.nd-set-list');
-    for (const key of this.trusted) {
-      const remove = h('button.nd-btn', { type: 'button', style: 'padding:4px 10px' }, t('set.remove'));
-      remove.addEventListener('click', () => {
-        this.trusted = this.trusted.filter((x) => x !== key);
-        this.renderPage();
-      });
-      list.append(h('div.nd-set-list-row', null, h('span.nd-set-list-text', { title: key }, key.replace(/\|/g, ' · ')), remove));
-    }
-    const empty = h('div.nd-dim11', { style: 'font-size:12px;margin-top:8px' }, t('set.trustedNone'));
-    show(empty, this.trusted.length === 0);
-    out.push(card(row(f('set.trustedCount', this.trusted.length), null, add, { strong: true }), empty, list));
     return out;
   }
 
@@ -2630,7 +2597,6 @@ export class SettingsView {
 
   private patch(): Record<string, unknown> {
     const d = this.draft;
-    d.alwaysAccept = [...this.trusted];
     d.hotkeyKeys = this.hotkeyKeys;
     d.relayRules = this.relayRules.map((r) => ({ from: serializeEnd(r.from), to: serializeEnd(r.to) }));
     // Contacts Only needs an identity (AppleIdentity.Present).

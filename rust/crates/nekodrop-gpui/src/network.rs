@@ -16,25 +16,8 @@ pub struct Preferences {
     accept: Option<usize>,
     media_mode: Option<usize>,
     heic: Option<bool>,
-    added: Vec<String>,
-    removed: Vec<String>,
-    pub picking: bool,
 }
 impl Preferences {
-    fn devices(&self, s: &live::Snapshot) -> Vec<String> {
-        let mut list = s
-            .trusted
-            .iter()
-            .filter(|v| !self.removed.contains(v))
-            .cloned()
-            .collect::<Vec<_>>();
-        for v in &self.added {
-            if !list.contains(v) {
-                list.push(v.clone())
-            }
-        }
-        list
-    }
     pub fn collect(&self, s: &live::Snapshot, patch: &mut Value, out: &mut Vec<Value>) {
         let frame = &s.wifi;
         if let Some(i) = self.mode {
@@ -72,10 +55,6 @@ impl Preferences {
             if v != s.heic {
                 patch["AutoConvertHeic"] = json!(v)
             }
-        }
-        let list = self.devices(s);
-        if list != s.trusted {
-            patch["AlwaysAccept"] = json!(list)
         }
     }
 }
@@ -301,132 +280,8 @@ impl Ui {
             }
         }
         d = receive.place(d, &mut top);
-        let trusted_top = top;
-        let list = n.devices(state);
-        let trusted_bottom = trusted_top + 64. + list.len().max(1) as f32 * 36.;
-        top = trusted_bottom + forms::GAP;
         d = media.place(d, &mut top);
-        let bottom = top;
-        d = d
-            .h(px(bottom + 16.))
-            .child(panel(
-                16.,
-                trusted_top,
-                520.,
-                trusted_bottom - trusted_top,
-                8.,
-                CARD,
-            ))
-            .child(strong(txt(
-                31.,
-                trusted_top + 28.,
-                385.,
-                L::f("set.trustedCount", &[&list.len()]),
-                13.,
-                INK,
-            )))
-            .child(click(
-                button(
-                    464.,
-                    trusted_top + 14.,
-                    57.,
-                    28.,
-                    L::t("set.trustedAdd"),
-                    false,
-                ),
-                83200,
-                cx,
-                |s, _, _| s.prefs.network.picking = true,
-            ));
-        if list.is_empty() {
-            d = d.child(txt(
-                31.,
-                trusted_top + 68.,
-                480.,
-                L::t("set.trustedNone"),
-                12.,
-                SUB,
-            ))
-        }
-        for (i, device) in list.iter().enumerate() {
-            let key = device.clone();
-            let y = trusted_top + 52. + i as f32 * 36.;
-            d = d
-                .child(txt(
-                    31.,
-                    y + 14.,
-                    410.,
-                    device.replace('|', " · "),
-                    13.,
-                    INK,
-                ))
-                .child(click(
-                    button(464., y, 57., 28., L::t("set.remove"), false),
-                    83300 + i,
-                    cx,
-                    move |s, _, _| {
-                        let n = &mut s.prefs.network;
-                        n.added.retain(|v| v != &key);
-                        if !n.removed.contains(&key) {
-                            n.removed.push(key.clone())
-                        }
-                    },
-                ));
-        }
-        if n.picking {
-            let recent = state
-                .recent
-                .iter()
-                .filter(|v| !list.contains(v))
-                .take(8)
-                .collect::<Vec<_>>();
-            let h = recent.len().max(1) as f32 * 32. + 8.;
-            let menu_y = if trusted_top + f32::from(self.scroll.offset().y) > h {
-                trusted_top + 10. - h
-            } else {
-                trusted_top + 46.
-            };
-            let mut popup = panel(231., menu_y, 290., h, 8., CARD)
-                .restyle(Part::Popup).shadow(motion::popup_shadow(1.))
-                .occlude();
-            if recent.is_empty() {
-                popup = popup.child(txt(12., 19., 268., L::t("set.trustedAddNone"), 12., SUB))
-            }
-            for (i, device) in recent.into_iter().enumerate() {
-                let key = device.clone();
-                popup = popup.child(press(
-                    at(5., 4. + i as f32 * 32., 278., 32.)
-                        .shape(Part::Chip, 5.)
-                        .hover(|s| s.bg(rgb(TINT)))
-                        .child(txt(
-                            7.,
-                            16.,
-                            262.,
-                            device.replace('|', " · "),
-                            13.,
-                            INK,
-                        )),
-                    83500 + i,
-                    cx,
-                    move |s, _, _| {
-                        let n = &mut s.prefs.network;
-                        n.removed.retain(|v| v != &key);
-                        n.added.push(key.clone());
-                        n.picking = false;
-                    },
-                ));
-            }
-            d = d
-                .child(at(0., 0., 550., bottom + 16.).occlude().on_mouse_down(
-                    MouseButton::Left,
-                    cx.listener(|s, _, _, cx| {
-                        s.prefs.network.picking = false;
-                        cx.notify()
-                    }),
-                ))
-                .child(popup)
-        }
-        d
+        d.h(px(top + 16.))
     }
 }
 #[cfg(test)]
@@ -450,7 +305,6 @@ mod tests {
     fn saves_explicit_edits_only() {
         let mut s = crate::live::Snapshot::default();
         s.wifi = json!({"mode":"off","idleSeconds":180,"keepWindowsMac":true});
-        s.trusted = vec!["Original|Mac".into(), "AddedElsewhere|Phone".into()];
         let mut n = Preferences::default();
         let mut patch = json!({});
         let mut cmds = vec![];
@@ -462,8 +316,6 @@ mod tests {
         n.keep = Some(false);
         n.quick = Some(true);
         n.accept = Some(1);
-        n.removed.push("Original|Mac".into());
-        n.added.push("Recent|Phone".into());
         n.collect(&s, &mut patch, &mut cmds);
         assert_eq!(cmds,json!([{"do":"mode","mode":"ondemand"},{"do":"keep-windows-mac","on":false},{"do":"quick-release-ondemand","on":true},{"do":"idle-seconds","seconds":60}]).as_array().unwrap().clone());
         n.mode = MODES.iter().position(|m| *m == "dedicated");
@@ -471,9 +323,6 @@ mod tests {
         let mut dedicated_patch = json!({});
         n.collect(&s, &mut dedicated_patch, &mut dedicated_cmds);
         assert_eq!(dedicated_cmds[0], json!({"do":"mode","mode":"dedicated"}));
-        assert_eq!(
-            patch,
-            json!({"AutoAcceptMode":"contacts","Ask":true,"AlwaysAccept":["AddedElsewhere|Phone","Recent|Phone"]})
-        );
+        assert_eq!(patch, json!({"AutoAcceptMode":"contacts","Ask":true}));
     }
 }
