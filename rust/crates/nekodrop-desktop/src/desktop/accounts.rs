@@ -50,11 +50,13 @@ fn adi() -> Result<PathBuf, String> {
 }
 pub(super) fn apple() -> Value {
     let out = AppleIdentity::default_out_dir();
-    let signed = AppleIdentity::present(&out);
+    use nekodrop_core::identity_provider::{AccountProvider, AppleProfile};
+    let status = AppleProfile(&out).status();
+    let signed = status.present;
     json!({"phase":if signed{"signed_in"}else{"signed_out"},"signedIn":signed,
-        "email":AppleIdentity::account(&out),"name":AppleIdentity::source(&out),
+        "email":status.display_account,"name":status.source,
         "hasLocalState":out.is_dir() || std::env::var_os("LOCALAPPDATA").is_some_and(|p|PathBuf::from(p).join("WirDrop/device.txt").is_file()),
-        "expires":AppleIdentity::certificate_until_epoch(&out),"contactsCount":AppleIdentity::contact_count(&out),"error":"","busy":false,
+        "expires":status.expires_epoch,"contactsCount":status.contact_count,"error":"","busy":false,
         "adiProvisioned":adi().is_ok_and(|path|path.exists())})
 }
 pub(super) fn xiaomi() -> Value {
@@ -206,10 +208,10 @@ impl Desktop {
         let plus_installed =
             load_enabled_modules(&self.core.paths().plugins.with_file_name("modules.json"))
                 .has(Modules::APPLE_ID_PLUS);
-        if protected && !plus_installed {
-            return Err(L::t("aid.tpmNeedsPlus"));
-        }
-        let plus = protected || plus_active(&self.core.paths().plugins, settings.apple_id_plus_on);
+        use nekodrop_core::identity_provider::AppleProvider;
+        let provider = AppleProvider::select(protected, plus_installed, settings.apple_id_plus_on)
+            .ok_or_else(|| L::t("aid.tpmNeedsPlus"))?;
+        let plus = provider == AppleProvider::Plus;
         let (folder, name) = if plus {
             ("appleid-plus", "appleid-plus.exe")
         } else {
