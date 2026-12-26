@@ -61,7 +61,7 @@ impl Ui {
         let bottom_header = layout.header == skin::HeaderPosition::Bottom;
         let enabled = self.options.get(10) == Some(&true);
         let signed = self.state.apple_present;
-        let mode = if self.options.first() == Some(&false) {
+        let mode = if self.options.first() == Some(&false) || (self.contacts && !(enabled && signed)) {
             0
         } else if enabled && signed && self.contacts {
             1

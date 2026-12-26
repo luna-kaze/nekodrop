@@ -223,5 +223,10 @@ mod tests {
         assert!(set.contains(&[0xa1, 0xb2]));
         assert!(set.contains(&[0xc3, 0xd4]));
         assert!(!set.contains(&[0xde, 0xad]));
+        s.apple_id_on = false;
+        assert_eq!(resolve_wake_policy(&identity, &s), WakePolicy::Off);
+        s.apple_id_on = true;
+        fs::remove_file(inner.join("validation_record.cms")).unwrap();
+        assert_eq!(resolve_wake_policy(&identity, &s), WakePolicy::Off);
     }
 }

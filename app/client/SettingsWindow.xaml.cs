@@ -565,7 +565,7 @@ public partial class SettingsWindow : Window
         s.PreserveTimestamps = PreserveTimestampsBox.IsChecked == true;
         s.StartWithWindows = StartupBox.IsChecked == true;
         var appleIdOn = AppleIdOnBox.IsChecked == true;
-        var receive = appleIdOn && ReceiveContacts.IsChecked == true && AppleIdentity.Present ? "contacts" : "everyone";
+        var receive = ReceiveContacts.IsChecked == true ? "contacts" : "everyone";
         var receiveChanged = receive != s.Receive || appleIdOn != s.AppleIdOn;
         s.AppleIdOn = appleIdOn;
         s.Receive = receive;
@@ -681,7 +681,7 @@ public partial class SettingsWindow : Window
     /// <summary>Who can send, as saved (also when the AirDrop mark changed it while this window is open).</summary>
     public void ShowReceive()
     {
-        (A.Settings.Receive == "contacts" && AppleIdentity.Present ? ReceiveContacts : ReceiveEveryone).IsChecked = true;
+        (A.Settings.Receive == "contacts" ? ReceiveContacts : ReceiveEveryone).IsChecked = true;
     }
 
     /// <summary>The page below the experimental switch works only while it is on.</summary>
@@ -698,7 +698,6 @@ public partial class SettingsWindow : Window
         var present = AppleIdentity.Present;
         var source = AppleIdentity.Source;
         ReceiveContacts.IsEnabled = present;
-        if (!present) ReceiveEveryone.IsChecked = true;
         SignInButton.IsEnabled = AppleIdSession.CanSignIn;
         SignInButton.ToolTip = AppleIdSession.CanSignIn ? null : L.T("aid.noTool");
         ExportAppleIdLogButton.Visibility = AppleIdSession.HasLog ? Visibility.Visible : Visibility.Collapsed;
@@ -788,7 +787,6 @@ public partial class SettingsWindow : Window
     {
         if (MessageBox.Show(this, L.T("aid.signOutAsk"), "nekodrop", MessageBoxButton.OKCancel, MessageBoxImage.Question) != MessageBoxResult.OK) return;
         try { AppleIdSession.SignOut(); } catch (Exception x) { MessageBox.Show(this, x.Message, "nekodrop"); return; }
-        if (A.Settings.Receive == "contacts") { A.Settings.Receive = "everyone"; A.Settings.Save(); }
         IdentityChanged();
     }
 
