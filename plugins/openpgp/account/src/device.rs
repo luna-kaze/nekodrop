@@ -9,6 +9,21 @@ use pgp::{
     types::{ExpirationDuration, KeyDetails, KeyVersion, Password, PublicParams, Timestamp},
 };
 
+/// Convert a provider's public SPKI to a v6 OpenPGP public subkey. Store the
+/// original creation time with the reference; it is part of the fingerprint.
+pub fn p256_device(spki: &[u8], created: Timestamp) -> Result<PublicSubkey, Error> {
+    use p256::pkcs8::DecodePublicKey;
+    use pgp::{crypto::public_key::PublicKeyAlgorithm, types::EcdsaPublicParams};
+    let key = p256::PublicKey::from_public_key_der(spki).map_err(|_| Error::InvalidMaterial)?;
+    PublicSubkey::new(
+        KeyVersion::V6,
+        PublicKeyAlgorithm::ECDSA,
+        created,
+        None,
+        PublicParams::ECDSA(EcdsaPublicParams::P256 { key }),
+    ).map_err(|_| Error::InvalidMaterial)
+}
+
 #[derive(Clone, Copy)]
 pub enum Change {
     /// New or renewed binding. Expiration is absolute Unix time, not a duration since signing.
@@ -28,7 +43,7 @@ pub fn sign_update(
 ) -> Result<Signature, Error> {
     let now = Timestamp::now();
     if device.version() != KeyVersion::V6
-        || !matches!(device.public_params(), PublicParams::Ed25519(_))
+        || !matches!(device.public_params(), PublicParams::Ed25519(_) | PublicParams::ECDSA(pgp::types::EcdsaPublicParams::P256 { .. }))
         || device.fingerprint().to_string() != approved_fingerprint
         || device.created_at().as_secs() > now.as_secs()
     {
