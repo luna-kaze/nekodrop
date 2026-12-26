@@ -106,8 +106,6 @@ pub struct Snapshot {
     pub xiaomi_mode: String,
     pub media_mode:usize,
     pub heic:bool,
-    pub trusted:Vec<String>,
-    pub recent:Vec<String>,
     pub relay_label: String,
     pub available: Arc<Vec<&'static str>>,
     pub relay_on: bool,
@@ -1943,8 +1941,6 @@ async fn run(
                     };
                     s.media_mode=match settings.media_format.as_str() { "original"=>1, "split"=>2, _=>0 };
                     s.heic=settings.auto_convert_heic;
-                    s.trusted=settings.always_accept.clone();
-                    s.recent=settings.recent_senders.clone();
                     s.relay_on = settings.relay_on;
                     s.relay_label = if modules.has(Modules::RELAY) {
                         crate::quick::relay_label(&settings)

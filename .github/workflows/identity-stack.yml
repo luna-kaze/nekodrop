@@ -1,0 +1,93 @@
+name: Identity stack (fork only)
+on:
+  push:
+    branches: [ci/identity-review]
+permissions:
+  contents: read
+concurrency:
+  group: identity-review
+  cancel-in-progress: true
+jobs:
+  account:
+    if: github.repository == 'luna-kaze/nekodrop'
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: bash
+    permissions:
+      contents: read
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest]
+        package: [plugins/openpgp/account, sdk/open-transfer-identity/interop]
+        include:
+          - os: windows-2025
+            package: plugins/openpgp/account
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - working-directory: sdk/open-transfer-identity
+        run: cargo test --offline
+      - working-directory: ${{ matrix.package }}
+        run: |
+          set -o pipefail
+          cargo test --profile release 2>&1 | tee tests.log || {
+            grep -E '(^error|^ *-->|panicked at|^test .* FAILED|^called )' \
+              tests.log | head -10 | while read -r line; do
+              echo "::error::$line"
+            done
+            exit 1
+          }
+  rollback-client:
+    if: github.repository == 'luna-kaze/nekodrop'
+    runs-on: windows-2025
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '8.0.x'
+      - working-directory: app/client
+        run: |
+          dotnet build NekoDrop.csproj -c Release
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          dotnet run --no-build -c Release --project NekoDrop.csproj `
+            -- --relay-selftest
+  regression:
+    if: github.repository == 'luna-kaze/nekodrop'
+    runs-on: windows-2025
+    timeout-minutes: 60
+    env:
+      CARGO_PROFILE_DEV_DEBUG: '0'
+      CARGO_INCREMENTAL: '0'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - working-directory: ui
+        run: npm ci --no-audit --no-fund && npm run typecheck && npm run build
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
+        with:
+          workspaces: rust
+          cache-bin: 'false'
+      - working-directory: rust
+        shell: bash
+        run: |
+          set -o pipefail
+          cargo test --locked -p nekodrop-airdrop -p nekodrop-appleid-tpm \
+            -p nekodrop-core -p nekodrop-desktop -p nekodrop-gpui \
+            2>&1 | tee tests.log || {
+            grep -E '(^error|^ *-->|panicked at|^test .* FAILED)' \
+              tests.log | head -20 | while read -r line; do
+              echo "::error::$line"
+            done
+            exit 1
+          }
