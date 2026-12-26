@@ -232,7 +232,7 @@ impl Incoming {
         self.events.say(
             "asked",
             json!({"id": key, "sender": sender, "model": model, "files": fl, "links": urls.len(), "urls": urls,
-                   "contact": contact, "icon": icon, "total": total, "waits": waits, "peer": address, "address": address}),
+                   "contact": contact, "appleVerifiedContact": contact, "icon": icon, "total": total, "waits": waits, "peer": address, "address": address}),
         );
         (acc, rx)
     }

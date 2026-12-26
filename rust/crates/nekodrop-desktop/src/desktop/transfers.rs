@@ -20,7 +20,8 @@ fn auto_accept_offer(protocol: &str, msg: &Value, mode: &str) -> bool {
     match protocol {
         // Neither a legacy contact bit nor a remembered display name proves
         // that the sender owns an identity on the current TLS connection.
-        "airdrop" | "localsend" => mode == "everyone",
+        "airdrop" => mode == "everyone" || (mode == "contacts" && msg["appleVerifiedContact"] == true),
+        "localsend" => mode == "everyone",
         "xiaomi-lyra" if msg["public"] == true => mode == "everyone",
         "xiaomi-lyra" if msg["trusted"] == true => matches!(mode, "contacts" | "everyone"),
         _ => false,
@@ -1483,6 +1484,10 @@ mod transfer_parity {
             assert!(!auto_accept_offer("airdrop", &offer, mode));
         }
         assert!(auto_accept_offer("airdrop", &offer, "everyone"));
+        let verified = json!({"waits":true,"appleVerifiedContact":true});
+        assert!(auto_accept_offer("airdrop", &verified, "contacts"));
+        assert!(!auto_accept_offer("airdrop", &verified, "off"));
+        assert!(!auto_accept_offer("localsend", &verified, "contacts"));
         assert!(!auto_accept_offer("unknown", &offer, "everyone"));
     }
 

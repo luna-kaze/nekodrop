@@ -62,6 +62,14 @@ jobs:
           workspaces: rust
           cache-bin: 'false'
       - working-directory: rust
-        run: >-
-          cargo test --locked -p nekodrop-airdrop -p nekodrop-appleid-tpm
-          -p nekodrop-core -p nekodrop-desktop
+        shell: bash
+        run: |
+          set -o pipefail
+          cargo test --locked -p nekodrop-airdrop -p nekodrop-appleid-tpm \
+            -p nekodrop-core -p nekodrop-desktop 2>&1 | tee tests.log || {
+            grep -E '(^error|^ *-->|panicked at|^test .* FAILED)' \
+              tests.log | head -20 | while read -r line; do
+              echo "::error::$line"
+            done
+            exit 1
+          }

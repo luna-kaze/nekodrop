@@ -316,6 +316,12 @@ impl Inner {
         }
         events.say("peer", serde_json::json!({
             "id": key, "targetId": p.target_id, "name": p.name,
+            "appleRelationship": match identity.relationship {
+                crate::identity::peer::Relationship::SameAccount => "sameAccount",
+                crate::identity::peer::Relationship::Contact => "contact",
+                crate::identity::peer::Relationship::Stranger => "stranger",
+                crate::identity::peer::Relationship::Unknown => "unknown",
+            },
             "model": p.model, "address": p.address.to_string(),
         }));
     }
@@ -1669,6 +1675,7 @@ mod tests {
 
     fn identity(byte: u8) -> sender::ReceiverIdentity {
         sender::ReceiverIdentity {
+            relationship: crate::identity::peer::Relationship::Unknown,
             name: "Phone".into(),
             model: None,
             route: sender::Route::default(),
