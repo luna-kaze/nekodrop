@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-only
-//! Non-exportable, user-scoped RSA signing keys. No software provider fallback.
+//! Non-exportable, user-scoped signing keys. No software provider fallback.
 
 use crate::KeyId;
 use rustls_cng::{key::NCryptKey, signer::CngSigningKey};
@@ -58,14 +58,31 @@ fn set_dword(handle: NCRYPT_KEY_HANDLE, property: *const u16, value: u32) -> io:
     check(unsafe { NCryptSetProperty(handle, property, bytes.as_ptr(), bytes.len() as u32, 0) })
 }
 
-fn open_key(provider: &Provider, id: &KeyId) -> io::Result<NCRYPT_KEY_HANDLE> {
-    let label = id.windows_label();
+#[derive(Clone, Copy)]
+enum Profile {
+    Apple,
+    OpenPgp,
+}
+
+impl Profile {
+    fn label(self, id: &KeyId) -> Vec<u16> {
+        match self {
+            Self::Apple => id.windows_label(),
+            Self::OpenPgp => format!("NekoDrop.OpenPGP.Auth.P256.v1.{}\0", id.as_str())
+                .encode_utf16()
+                .collect(),
+        }
+    }
+}
+
+fn open_key(provider: &Provider, id: &KeyId, profile: Profile) -> io::Result<NCRYPT_KEY_HANDLE> {
+    let label = profile.label(id);
     let mut key = 0;
     check(unsafe { NCryptOpenKey(provider.0, &mut key, label.as_ptr(), 0, NCRYPT_SILENT_FLAG) })?;
     Ok(key)
 }
 
-fn validate_signing_key(key: NCryptKey) -> io::Result<CngSigningKey> {
+fn validate_signing_key(key: NCryptKey, profile: Profile) -> io::Result<CngSigningKey> {
     use rustls_cng::rustls::{sign::SigningKey, SignatureAlgorithm};
     if dword_property(key.inner(), NCRYPT_EXPORT_POLICY_PROPERTY)? != 0
         || dword_property(key.inner(), NCRYPT_KEY_USAGE_PROPERTY)? != NCRYPT_ALLOW_SIGNING_FLAG
@@ -75,13 +92,12 @@ fn validate_signing_key(key: NCryptKey) -> io::Result<CngSigningKey> {
         ));
     }
     let signer = CngSigningKey::new(key).map_err(|e| io::Error::other(e.to_string()))?;
-    if signer.algorithm() != SignatureAlgorithm::RSA
-        || signer.bits() != 2048
-        || signer.public_key().is_none()
-    {
-        return Err(io::Error::other(
-            "expected a 2048-bit RSA key with a readable public key",
-        ));
+    let (algorithm, bits) = match profile {
+        Profile::Apple => (SignatureAlgorithm::RSA, 2048),
+        Profile::OpenPgp => (SignatureAlgorithm::ECDSA, 256),
+    };
+    if signer.algorithm() != algorithm || signer.bits() != bits || signer.public_key().is_none() {
+        return Err(io::Error::other("unexpected hardware signing key profile"));
     }
     Ok(signer)
 }
@@ -89,37 +105,43 @@ fn validate_signing_key(key: NCryptKey) -> io::Result<CngSigningKey> {
 /// Create a new key. The caller supplies a fresh random id and owns deleting it
 /// if certificate enrollment fails. An existing id is never overwritten.
 pub fn create(id: &KeyId) -> io::Result<CngSigningKey> {
+    create_for(id, Profile::Apple)
+}
+
+fn create_for(id: &KeyId, profile: Profile) -> io::Result<CngSigningKey> {
     let provider = Provider::open()?;
-    let label = id.windows_label();
+    let label = profile.label(id);
+    let algorithm = match profile {
+        Profile::Apple => NCRYPT_RSA_ALGORITHM,
+        Profile::OpenPgp => NCRYPT_ECDSA_P256_ALGORITHM,
+    };
     let mut handle = 0;
     check(unsafe {
-        NCryptCreatePersistedKey(
-            provider.0,
-            &mut handle,
-            NCRYPT_RSA_ALGORITHM,
-            label.as_ptr(),
-            0,
-            0,
-        )
+        NCryptCreatePersistedKey(provider.0, &mut handle, algorithm, label.as_ptr(), 0, 0)
     })?;
     let ready = (|| {
-        set_dword(handle, NCRYPT_LENGTH_PROPERTY, 2048)?;
+        if matches!(profile, Profile::Apple) {
+            set_dword(handle, NCRYPT_LENGTH_PROPERTY, 2048)?;
+        }
         // The PCP default is non-exportable; verify the resulting policy below.
         set_dword(handle, NCRYPT_KEY_USAGE_PROPERTY, NCRYPT_ALLOW_SIGNING_FLAG)?;
         check(unsafe { NCryptFinalizeKey(handle, NCRYPT_SILENT_FLAG) })?;
-        validate_signing_key(NCryptKey::new_borrowed(handle))?;
+        validate_signing_key(NCryptKey::new_borrowed(handle), profile)?;
         Ok(())
     })();
     if let Err(error) = ready {
         let _ = delete_handle(handle);
         return Err(error);
     }
-    validate_signing_key(NCryptKey::new_owned(handle))
+    validate_signing_key(NCryptKey::new_owned(handle), profile)
 }
 
 pub fn open(id: &KeyId) -> io::Result<CngSigningKey> {
     let provider = Provider::open()?;
-    validate_signing_key(NCryptKey::new_owned(open_key(&provider, id)?))
+    validate_signing_key(
+        NCryptKey::new_owned(open_key(&provider, id, Profile::Apple)?),
+        Profile::Apple,
+    )
 }
 
 pub fn matches_certificate(id: &KeyId, leaf_der: &[u8]) -> io::Result<()> {
@@ -133,7 +155,31 @@ pub fn matches_certificate(id: &KeyId, leaf_der: &[u8]) -> io::Result<()> {
 
 pub fn delete(id: &KeyId) -> io::Result<()> {
     let provider = Provider::open()?;
-    missing_key_is_ok(open_key(&provider, id).and_then(delete_handle))
+    missing_key_is_ok(open_key(&provider, id, Profile::Apple).and_then(delete_handle))
+}
+
+/// The same random reference in the two namespaces can never open or delete
+/// the other provider's key. No caller-controlled Windows key names.
+pub mod openpgp {
+    use super::*;
+    pub fn create(id: &KeyId) -> io::Result<CngSigningKey> {
+        create_for(id, Profile::OpenPgp)
+    }
+    pub fn open(id: &KeyId) -> io::Result<CngSigningKey> {
+        let provider = Provider::open()?;
+        let handle = open_key(&provider, id, Profile::OpenPgp)?;
+        validate_signing_key(NCryptKey::new_owned(handle), Profile::OpenPgp)
+    }
+    pub fn delete(id: &KeyId) -> io::Result<()> {
+        let provider = Provider::open()?;
+        missing_key_is_ok(open_key(&provider, id, Profile::OpenPgp).and_then(delete_handle))
+    }
+    #[test]
+    fn labels_are_disjoint() {
+        let id = KeyId::parse(b"0123456789abcdef0123456789abcdef").unwrap();
+        assert_ne!(Profile::OpenPgp.label(&id), Profile::Apple.label(&id));
+        assert_eq!(Profile::OpenPgp.label(&id).last(), Some(&0));
+    }
 }
 
 fn missing_key_is_ok(result: io::Result<()>) -> io::Result<()> {
@@ -167,7 +213,12 @@ fn delete_preserves_status_and_only_ignores_missing_keys() {
         assert!(missing_key_is_ok(Err(error)).is_ok());
     }
     let permission_denied = 0x80090010u32 as i32;
-    assert_eq!(missing_key_is_ok(check(permission_denied)).unwrap_err().raw_os_error(), Some(permission_denied));
+    assert_eq!(
+        missing_key_is_ok(check(permission_denied))
+            .unwrap_err()
+            .raw_os_error(),
+        Some(permission_denied)
+    );
 }
 
 /// Build the same RSA/SHA-256, CN=AirDrop PKCS#10 request as the software

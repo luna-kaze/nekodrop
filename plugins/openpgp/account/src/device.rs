@@ -1,0 +1,145 @@
+// SPDX-License-Identifier: GPL-2.0-only
+//! Primary-side OpenPGP operations. The caller must authenticate the enrollment
+//! channel, verify device possession and obtain separate admin consent first.
+use super::{unlock, Error, RecoveryCode};
+use pgp::{
+    packet::{
+        KeyFlags, PublicSubkey, Signature, SignatureConfig, SignatureType, Subpacket, SubpacketData,
+    },
+    types::{ExpirationDuration, KeyDetails, KeyVersion, Password, PublicParams, Timestamp},
+};
+
+/// Convert a provider's public SPKI to a v6 OpenPGP public subkey. Store the
+/// original creation time with the reference; it is part of the fingerprint.
+pub fn p256_device(spki: &[u8], created: Timestamp) -> Result<PublicSubkey, Error> {
+    use p256::pkcs8::DecodePublicKey;
+    use pgp::{crypto::public_key::PublicKeyAlgorithm, types::EcdsaPublicParams};
+    let key = p256::PublicKey::from_public_key_der(spki).map_err(|_| Error::InvalidMaterial)?;
+    PublicSubkey::new(
+        KeyVersion::V6,
+        PublicKeyAlgorithm::ECDSA,
+        created,
+        None,
+        PublicParams::ECDSA(EcdsaPublicParams::P256 { key }),
+    ).map_err(|_| Error::InvalidMaterial)
+}
+
+#[derive(Clone, Copy)]
+pub enum Change {
+    /// New or renewed binding. Expiration is absolute Unix time, not a duration since signing.
+    AuthorizeUntil(u32),
+    Revoke,
+}
+
+/// Produces one signed update; a binding must never override an earlier
+/// revocation. The device's private key does not cross this interface.
+pub fn sign_update(
+    recovery: &[u8],
+    account: &str,
+    code: &RecoveryCode,
+    device: &PublicSubkey,
+    approved_fingerprint: &str,
+    change: Change,
+) -> Result<Signature, Error> {
+    let now = Timestamp::now();
+    if device.version() != KeyVersion::V6
+        || !matches!(device.public_params(), PublicParams::Ed25519(_) | PublicParams::ECDSA(pgp::types::EcdsaPublicParams::P256 { .. }))
+        || device.fingerprint().to_string() != approved_fingerprint
+        || device.created_at().as_secs() > now.as_secs()
+    {
+        return Err(Error::InvalidMaterial);
+    }
+    let key = unlock(recovery, account, code)?;
+    if key.primary_key.public_params() == device.public_params() {
+        return Err(Error::InvalidMaterial);
+    }
+    let kind = match change {
+        Change::AuthorizeUntil(_) => SignatureType::SubkeyBinding,
+        Change::Revoke => SignatureType::SubkeyRevocation,
+    };
+    let mut config = SignatureConfig::from_key(&mut rand::rng(), &key.primary_key, kind)
+        .map_err(|_| Error::Generation)?;
+    let mut fields = vec![
+        SubpacketData::SignatureCreationTime(now),
+        SubpacketData::IssuerFingerprint(key.fingerprint()),
+    ];
+    if let Change::AuthorizeUntil(until) = change {
+        if until <= now.as_secs() || until - now.as_secs() > 366 * 86400 {
+            return Err(Error::InvalidMaterial);
+        }
+        let lifetime = std::num::NonZeroU32::new(until - device.created_at().as_secs())
+            .ok_or(Error::InvalidMaterial)?;
+        let mut flags = KeyFlags::default();
+        flags.set_authentication(true);
+        fields.push(SubpacketData::KeyFlags(flags));
+        fields.push(SubpacketData::KeyExpirationTime(
+            ExpirationDuration::from_secs(lifetime),
+        ));
+    }
+    for field in fields {
+        config
+            .hashed_subpackets
+            .push(Subpacket::regular(field).map_err(|_| Error::Generation)?);
+    }
+    config
+        .sign_subkey_binding(
+            &key.primary_key,
+            key.primary_key.public_key(),
+            &Password::empty(),
+            device,
+        )
+        .map_err(|_| Error::Generation)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use pgp::composed::{KeyType, SignedPublicSubKey, SubkeyParamsBuilder};
+    #[test]
+    fn verify_device_lifecycle_with_public_material_only() {
+        let code = RecoveryCode::generate();
+        let enrollment = crate::create(&code).unwrap();
+        let device_account = crate::primary()
+            .subkey(
+                SubkeyParamsBuilder::default()
+                    .version(KeyVersion::V6)
+                    .key_type(KeyType::Ed25519)
+                    .can_authenticate(true)
+                    .build()
+                    .unwrap(),
+            )
+            .build()
+            .unwrap()
+            .generate(&mut rand::rng())
+            .unwrap();
+        let device = device_account.secret_subkeys[0].signed_public_key().key;
+        let fp = device.fingerprint().to_string();
+        let primary = unlock(&enrollment.recovery, &enrollment.fingerprint, &code)
+            .unwrap()
+            .to_public_key();
+        let sign = |change| {
+            sign_update(
+                &enrollment.recovery,
+                &enrollment.fingerprint,
+                &code,
+                &device,
+                &fp,
+                change,
+            )
+            .unwrap()
+        };
+        let until = Timestamp::now().as_secs() + 86400;
+        let binding = sign(Change::AuthorizeUntil(until));
+        assert!(binding.key_flags().authentication());
+        assert_eq!(
+            binding.key_expiration_time().unwrap().as_secs(),
+            Some(until - device.created_at().as_secs())
+        );
+        let renewal = sign(Change::AuthorizeUntil(until + 86400));
+        let revoked = sign(Change::Revoke);
+        assert_eq!(revoked.typ(), Some(SignatureType::SubkeyRevocation));
+        let signed = SignedPublicSubKey::new(device, vec![binding, renewal, revoked]);
+        assert_eq!(signed.signatures.len(), 3);
+        signed.verify_bindings(&primary.primary_key).unwrap();
+    }
+}
