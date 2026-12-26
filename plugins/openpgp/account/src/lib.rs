@@ -8,6 +8,8 @@ use pgp::{
 };
 use zeroize::Zeroizing;
 pub mod device;
+#[cfg(windows)]
+pub mod windows;
 
 /// Generated independently of any device or OS login secret. Never log this type.
 pub struct RecoveryCode(Zeroizing<String>);
