@@ -16,21 +16,14 @@ use std::{
 };
 use uuid::Uuid;
 
-fn auto_accept_offer(protocol: &str, msg: &Value, mode: &str, remembered: bool) -> bool {
-    let trusted = protocol == "xiaomi-lyra" && msg["trusted"] == true;
-    // Public Xiaomi transfers are unauthenticated by design. Enabling
-    // Everyone mode never bypasses this gate: they are stored automatically
-    // only when the user also selected AutoAcceptMode == "everyone".
-    let public_xiaomi = protocol == "xiaomi-lyra" && msg["public"] == true;
-    let waits = msg["waits"] != false;
-    if protocol == "localsend" || public_xiaomi {
-        mode == "everyone"
-    } else {
-        (protocol == "airdrop" || trusted)
-            && (!waits
-                || mode == "everyone"
-                || (mode == "contacts" && (msg["contact"] == true || trusted))
-                || remembered)
+fn auto_accept_offer(protocol: &str, msg: &Value, mode: &str) -> bool {
+    match protocol {
+        // Neither a legacy contact bit nor a remembered display name proves
+        // that the sender owns an identity on the current TLS connection.
+        "airdrop" | "localsend" => mode == "everyone",
+        "xiaomi-lyra" if msg["public"] == true => mode == "everyone",
+        "xiaomi-lyra" if msg["trusted"] == true => matches!(mode, "contacts" | "everyone"),
+        _ => false,
     }
 }
 
@@ -833,7 +826,7 @@ impl Transfers {
                 }
                 let s = core.settings().map_err(err)?;
                 let key = format!("{sender}|{model}");
-                // Only AirDrop offers are eligible for remembered sender rules.
+                // Display history only. Never use this key for authorization.
                 // Failure to persist the menu must not interrupt the current offer.
                 if protocol == "airdrop" && s.recent_senders.first() != Some(&key) {
                     let mut recent = s.recent_senders.clone();
@@ -844,9 +837,8 @@ impl Transfers {
                         eprintln!("saving recent senders: {e}");
                     }
                 }
-                let remembered = protocol == "airdrop" && s.always_accept.contains(&key);
                 let waits = msg["waits"] != false;
-                let auto = auto_accept_offer(protocol, msg, &s.auto_accept_mode, remembered);
+                let auto = auto_accept_offer(protocol, msg, &s.auto_accept_mode);
                 if waits && auto {
                     core.protocol(
                         "transfer.answer",
@@ -863,7 +855,7 @@ impl Transfers {
                         what: what.clone(),
                         protocol: protocol.into(),
                         hero_image_path: icon.clone(),
-                        allow_always: protocol == "airdrop",
+                        allow_always: false,
                         title_text: if protocol == "airdrop" {
                             L::f("ask.title", &[&sender])
                         } else {
@@ -1396,22 +1388,8 @@ impl Transfers {
                     dismiss_ask(&request.token);
                     request.deferred = None;
                     request.receiving = true;
-                    if request.protocol == "airdrop" && a["alwaysAccept"] == true {
-                        if let Some(ask) = self
-                            .peers
-                            .iter()
-                            .filter_map(|p| p.ask.as_ref())
-                            .find(|r| r.id == id)
-                        {
-                            let mut names = core.settings().map_err(err)?.always_accept;
-                            let key = format!("{}|{}", ask.sender, ask.model);
-                            if !names.contains(&key) {
-                                names.push(key);
-                                core.update_settings(&json!({"AlwaysAccept":names}))
-                                    .map_err(err)?;
-                            }
-                        }
-                    }
+                    // Old toast actions may still carry alwaysAccept. Consent
+                    // applies only to this request, not future namesakes.
                 } else {
                     self.clear_request(id);
                 }
@@ -1485,28 +1463,27 @@ mod transfer_parity {
     #[test]
     fn public_xiaomi_only_auto_accepts_in_everyone_mode() {
         let public = json!({"public": true, "trusted": false, "waits": true});
-        assert!(auto_accept_offer("xiaomi-lyra", &public, "everyone", false));
-        assert!(!auto_accept_offer(
-            "xiaomi-lyra",
-            &public,
-            "contacts",
-            false
-        ));
-        assert!(!auto_accept_offer("xiaomi-lyra", &public, "off", false));
+        assert!(auto_accept_offer("xiaomi-lyra", &public, "everyone"));
+        assert!(!auto_accept_offer("xiaomi-lyra", &public, "contacts"));
+        assert!(!auto_accept_offer("xiaomi-lyra", &public, "off"));
 
         let trusted = json!({"trusted": true, "waits": true});
-        assert!(auto_accept_offer(
-            "xiaomi-lyra",
-            &trusted,
-            "contacts",
-            false
-        ));
-        assert!(!auto_accept_offer("xiaomi-lyra", &trusted, "off", false));
+        assert!(auto_accept_offer("xiaomi-lyra", &trusted, "contacts"));
+        assert!(!auto_accept_offer("xiaomi-lyra", &trusted, "off"));
 
         let local = json!({"waits": true});
-        assert!(auto_accept_offer("localsend", &local, "everyone", false));
-        assert!(!auto_accept_offer("localsend", &local, "contacts", false));
-        assert!(auto_accept_offer("airdrop", &local, "contacts", true));
+        assert!(auto_accept_offer("localsend", &local, "everyone"));
+        assert!(!auto_accept_offer("localsend", &local, "contacts"));
+    }
+
+    #[test]
+    fn airdrop_discovery_metadata_cannot_authorize_an_offer() {
+        let offer = json!({"waits": true, "contact": true, "trusted": true});
+        for mode in ["contacts", "off", "", "unknown"] {
+            assert!(!auto_accept_offer("airdrop", &offer, mode));
+        }
+        assert!(auto_accept_offer("airdrop", &offer, "everyone"));
+        assert!(!auto_accept_offer("unknown", &offer, "everyone"));
     }
 
     #[test]

@@ -994,6 +994,12 @@ async fn handle_upload<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin>(
         let _ = reject(conn, "/Upload", 415, &format!("unsupported Content-Type {ctype:?}")).await;
         return false;
     }
+    // The engine can accept an unsolicited upload when prompting is off.
+    // Contacts Only still requires an authorized Ask on this TLS stream.
+    if accepted_slot.is_none() && !identity::allowed(None) {
+        let _ = reject(conn, "/Upload", 401, "an authorized Ask is required").await;
+        return false;
+    }
     let tid = names::safe_name(head.header("TransferID").unwrap_or(""), "upload");
     let Some(acc) = incoming.upload_started(accepted_slot.take(), announced_bytes(head), Some(peer_ip.to_string())) else {
         let _ = reject(conn, "/Upload", DECLINED_STATUS, &format!("upload {tid} follows no accepted ask")).await;

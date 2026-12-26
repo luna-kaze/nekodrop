@@ -208,6 +208,10 @@ pub fn build_launch_spec(binary: PathBuf, options: &AirdropOptions) -> AirdropLa
         _ => {}
     }
     if options.apple_id_on {
+        // Keep the restriction even if a profile is missing or being renewed.
+        if options.receive == "contacts" {
+            env.push(("NEKODROP_RECEIVE".into(), "contacts".into()));
+        }
         if let Some(dir) = options.identity_dir.as_deref() {
             let protected = dir.parent().is_some_and(crate::identity::is_tpm_profile);
             if protected {
@@ -218,14 +222,9 @@ pub fn build_launch_spec(binary: PathBuf, options: &AirdropOptions) -> AirdropLa
                     "NEKODROP_IDENTITY".to_string(),
                     dir.to_string_lossy().into_owned(),
                 ));
-                env.push((
-                    "NEKODROP_RECEIVE".to_string(),
-                    if options.receive == "contacts" {
-                        "contacts".to_string()
-                    } else {
-                        "everyone".to_string()
-                    },
-                ));
+                if options.receive != "contacts" {
+                    env.push(("NEKODROP_RECEIVE".into(), "everyone".into()));
+                }
             }
         }
     }
@@ -871,7 +870,14 @@ mod tests {
 
         opts.apple_id_on = true;
         fs::remove_file(id_dir.join("validation_record.cms")).unwrap();
-        assert_eq!(build_launch_spec(binary, &opts).env, minimal.env);
+        assert_eq!(build_launch_spec(binary.clone(), &opts).env, minimal.env);
+        opts.receive = "contacts".into();
+        for dir in [opts.identity_dir.clone(), None] {
+            opts.identity_dir = dir;
+            let spec = build_launch_spec(binary.clone(), &opts);
+            assert!(spec.env.contains(&("NEKODROP_RECEIVE".into(), "contacts".into())));
+            assert!(!spec.env.iter().any(|(k, _)| k == "NEKODROP_IDENTITY"));
+        }
     }
 
     #[test]
