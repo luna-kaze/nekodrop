@@ -207,11 +207,11 @@ pub fn build_launch_spec(binary: PathBuf, options: &AirdropOptions) -> AirdropLa
         "split" => env.push(("NEKODROP_MEDIA_MODE".to_string(), "split".to_string())),
         _ => {}
     }
+    // Signing out or losing a profile must not widen a saved receive policy.
+    if options.receive == "contacts" {
+        env.push(("NEKODROP_RECEIVE".into(), "contacts".into()));
+    }
     if options.apple_id_on {
-        // Keep the restriction even if a profile is missing or being renewed.
-        if options.receive == "contacts" {
-            env.push(("NEKODROP_RECEIVE".into(), "contacts".into()));
-        }
         if let Some(dir) = options.identity_dir.as_deref() {
             let protected = dir.parent().is_some_and(crate::identity::is_tpm_profile);
             if protected {
@@ -872,6 +872,11 @@ mod tests {
         fs::remove_file(id_dir.join("validation_record.cms")).unwrap();
         assert_eq!(build_launch_spec(binary.clone(), &opts).env, minimal.env);
         opts.receive = "contacts".into();
+        opts.apple_id_on = false;
+        let signed_out = build_launch_spec(binary.clone(), &opts);
+        assert!(signed_out.env.contains(&("NEKODROP_RECEIVE".into(), "contacts".into())));
+        assert!(!signed_out.env.iter().any(|(k, _)| k == "NEKODROP_IDENTITY"));
+        opts.apple_id_on = true;
         for dir in [opts.identity_dir.clone(), None] {
             opts.identity_dir = dir;
             let spec = build_launch_spec(binary.clone(), &opts);

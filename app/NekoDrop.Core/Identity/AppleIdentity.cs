@@ -33,7 +33,9 @@ internal static class AppleIdentity
         get
         {
             var state = RuntimeStateProvider?.Invoke() ?? (false, false, "everyone");
-            return !state.Allow ? "off" : state.Receive == "contacts" && state.AppleIdOn && Present ? "contacts" : "everyone";
+            if (!state.Allow || state.Receive == "off") return "off";
+            if (state.Receive != "contacts") return "everyone";
+            return state.AppleIdOn && Present ? "contacts" : "off";
         }
     }
 
