@@ -4,6 +4,8 @@
 //! OpenPGP verifier: adapters must satisfy the contracts below.
 #![forbid(unsafe_code)]
 
+pub mod wire;
+
 pub const ALPN: &[u8] = b"oti/1";
 pub const MAX_CERT: usize = 256 * 1024;
 
