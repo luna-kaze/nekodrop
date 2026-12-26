@@ -827,18 +827,6 @@ impl Transfers {
                     what.push_str(&L::f("qs.pin", &[&pin]));
                 }
                 let s = core.settings().map_err(err)?;
-                let key = format!("{sender}|{model}");
-                // Display history only. Never use this key for authorization.
-                // Failure to persist the menu must not interrupt the current offer.
-                if protocol == "airdrop" && s.recent_senders.first() != Some(&key) {
-                    let mut recent = s.recent_senders.clone();
-                    recent.retain(|v| v != &key);
-                    recent.insert(0, key.clone());
-                    recent.truncate(8);
-                    if let Err(e) = core.update_settings(&json!({"RecentSenders":recent})) {
-                        eprintln!("saving recent senders: {e}");
-                    }
-                }
                 let waits = msg["waits"] != false;
                 let auto = auto_accept_offer(protocol, msg, &s.auto_accept_mode);
                 if waits && auto {
