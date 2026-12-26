@@ -18,10 +18,7 @@ use rustls::{
     pki_types::{CertificateDer, PrivatePkcs8KeyDer},
     ClientConfig, ClientConnection, Connection, RootCertStore, ServerConfig, ServerConnection,
 };
-use std::{
-    io::{Read, Write},
-    sync::Arc,
-};
+use std::{io::Write, sync::Arc};
 
 struct Endpoint {
     cert: CertificateDer<'static>,
@@ -36,7 +33,11 @@ fn endpoint(p256: bool) -> Endpoint {
     let code = RecoveryCode::generate();
     let enrollment = create(&code).unwrap();
     let mut public = SignedPublicKey::from_bytes(&enrollment.certificate[..]).unwrap();
-    let algorithm = if p256 { &rcgen::PKCS_ECDSA_P256_SHA256 } else { &rcgen::PKCS_ED25519 };
+    let algorithm = if p256 {
+        &rcgen::PKCS_ECDSA_P256_SHA256
+    } else {
+        &rcgen::PKCS_ED25519
+    };
     let key = rcgen::KeyPair::generate_for(algorithm).unwrap();
     let cert = rcgen::CertificateParams::new(vec!["peer.invalid".into()])
         .unwrap()
@@ -45,17 +46,18 @@ fn endpoint(p256: bool) -> Endpoint {
         .der()
         .clone();
     let device = if p256 {
-        nekodrop_openpgp_account::device::p256_device(&key.public_key_der(), Timestamp::now()).unwrap()
+        nekodrop_openpgp_account::device::p256_device(&key.public_key_der(), Timestamp::now())
+            .unwrap()
     } else {
-    let params = Ed25519PublicParams::try_from_reader(key.public_key_raw()).unwrap();
-    PublicSubkey::new(
-        KeyVersion::V6,
-        PublicKeyAlgorithm::Ed25519,
-        Timestamp::now(),
-        None,
-        PublicParams::Ed25519(params),
-    )
-    .unwrap()
+        let params = Ed25519PublicParams::try_from_reader(key.public_key_raw()).unwrap();
+        PublicSubkey::new(
+            KeyVersion::V6,
+            PublicKeyAlgorithm::Ed25519,
+            Timestamp::now(),
+            None,
+            PublicParams::Ed25519(params),
+        )
+        .unwrap()
     };
     let sig = sign_update(
         &enrollment.recovery,
@@ -149,7 +151,10 @@ impl CertificateValidator for Endpoint {
             }
             PublicParams::ECDSA(pgp::types::EcdsaPublicParams::P256 { key }) => {
                 use p256::pkcs8::EncodePublicKey;
-                key.to_public_key_der().map_err(|_| Error::Binding)?.as_bytes().to_vec()
+                key.to_public_key_der()
+                    .map_err(|_| Error::Binding)?
+                    .as_bytes()
+                    .to_vec()
             }
             _ => return Err(Error::Binding),
         };
@@ -203,8 +208,7 @@ fn both_roles_require_the_key_on_this_connection() {
     fn exchange(tx: &mut Session, rx: &mut Session, sender: &Endpoint, receiver: &Endpoint) {
         tx.0.writer().write_all(&sender.presentation).unwrap();
         pump(&mut tx.0, &mut rx.0);
-        let mut frame = vec![0; sender.presentation.len()];
-        rx.0.reader().read_exact(&mut frame).unwrap();
+        let frame = wire::read_presentation(rx.0.reader()).unwrap();
         let policy = Policy {
             local: receiver.account,
             verified_contacts: &[sender.account],
@@ -226,4 +230,10 @@ fn both_roles_require_the_key_on_this_connection() {
     }
     exchange(&mut c, &mut s, &a, &b);
     exchange(&mut s, &mut c, &b, &a);
+    wire::write_ready(c.0.writer()).unwrap();
+    wire::write_ready(s.0.writer()).unwrap();
+    pump(&mut c.0, &mut s.0);
+    pump(&mut s.0, &mut c.0);
+    wire::read_ready(c.0.reader()).unwrap();
+    wire::read_ready(s.0.reader()).unwrap();
 }
