@@ -32,26 +32,31 @@ struct Endpoint {
 fn v6(key: &impl KeyDetails) -> Fingerprint {
     Fingerprint::V6(key.fingerprint().as_bytes().try_into().unwrap())
 }
-fn endpoint() -> Endpoint {
+fn endpoint(p256: bool) -> Endpoint {
     let code = RecoveryCode::generate();
     let enrollment = create(&code).unwrap();
     let mut public = SignedPublicKey::from_bytes(&enrollment.certificate[..]).unwrap();
-    let key = rcgen::KeyPair::generate_for(&rcgen::PKCS_ED25519).unwrap();
+    let algorithm = if p256 { &rcgen::PKCS_ECDSA_P256_SHA256 } else { &rcgen::PKCS_ED25519 };
+    let key = rcgen::KeyPair::generate_for(algorithm).unwrap();
     let cert = rcgen::CertificateParams::new(vec!["peer.invalid".into()])
         .unwrap()
         .self_signed(&key)
         .unwrap()
         .der()
         .clone();
+    let device = if p256 {
+        nekodrop_openpgp_account::device::p256_device(&key.public_key_der(), Timestamp::now()).unwrap()
+    } else {
     let params = Ed25519PublicParams::try_from_reader(key.public_key_raw()).unwrap();
-    let device = PublicSubkey::new(
+    PublicSubkey::new(
         KeyVersion::V6,
         PublicKeyAlgorithm::Ed25519,
         Timestamp::now(),
         None,
         PublicParams::Ed25519(params),
     )
-    .unwrap();
+    .unwrap()
+    };
     let sig = sign_update(
         &enrollment.recovery,
         &enrollment.fingerprint,
@@ -114,7 +119,7 @@ impl MutualTls for Session {
         if !remaining.is_empty() {
             return Err(Error::Transport);
         }
-        Ok(cert.public_key().raw)
+        Ok(cert.tbs_certificate.subject_pki.raw)
     }
 }
 // Accept only the exact, newly created fixture bytes. This does not attempt to
@@ -135,12 +140,19 @@ impl CertificateValidator for Endpoint {
         if !sig.key_flags().authentication() {
             return Err(Error::Binding);
         }
-        let PublicParams::Ed25519(params) = device.key.public_params() else {
-            return Err(Error::Binding);
+        let spki = match device.key.public_params() {
+            PublicParams::Ed25519(params) => {
+                // RFC 8410 Ed25519 SPKI prefix. No algorithm parameters.
+                let mut spki = vec![0x30, 0x2a, 0x30, 5, 6, 3, 0x2b, 0x65, 0x70, 3, 0x21, 0];
+                spki.extend_from_slice(params.key.as_bytes());
+                spki
+            }
+            PublicParams::ECDSA(pgp::types::EcdsaPublicParams::P256 { key }) => {
+                use p256::pkcs8::EncodePublicKey;
+                key.to_public_key_der().map_err(|_| Error::Binding)?.as_bytes().to_vec()
+            }
+            _ => return Err(Error::Binding),
         };
-        // RFC 8410 Ed25519 SPKI prefix. No algorithm parameters.
-        let mut spki = vec![0x30, 0x2a, 0x30, 5, 6, 3, 0x2b, 0x65, 0x70, 3, 0x21, 0];
-        spki.extend_from_slice(params.key.as_bytes());
         let start = u64::from(device.key.created_at().as_secs());
         let lifetime = sig
             .key_expiration_time()
@@ -159,8 +171,8 @@ impl CertificateValidator for Endpoint {
 
 #[test]
 fn both_roles_require_the_key_on_this_connection() {
-    let a = endpoint();
-    let b = endpoint();
+    let a = endpoint(true);
+    let b = endpoint(false);
     let mut client = ClientConfig::builder_with_protocol_versions(&[&rustls::version::TLS13])
         .with_root_certificates(roots(&b))
         .with_client_auth_cert(vec![a.cert.clone()], a.key.clone_key().into())

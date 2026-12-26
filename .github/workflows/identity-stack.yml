@@ -56,5 +56,5 @@ jobs:
           cache-bin: 'false'
       - working-directory: rust
         run: >-
-          cargo test --locked -p nekodrop-airdrop
+          cargo test --locked -p nekodrop-airdrop -p nekodrop-appleid-tpm
           -p nekodrop-core -p nekodrop-desktop
