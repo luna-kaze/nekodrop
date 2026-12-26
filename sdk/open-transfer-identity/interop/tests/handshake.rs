@@ -136,12 +136,19 @@ impl CertificateValidator for Endpoint {
         let [device] = cert.public_subkeys.as_slice() else {
             return Err(Error::Binding);
         };
-        let [sig] = device.signatures.as_slice() else {
-            return Err(Error::Binding);
-        };
-        if !sig.key_flags().authentication() {
-            return Err(Error::Binding);
+        use nekodrop_openpgp_account::history::{DeviceHistory, State};
+        let timestamp = Timestamp::from_secs(now.try_into().map_err(|_| Error::Clock)?);
+        let mut history = DeviceHistory::new(&cert.primary_key, &device.key)
+            .map_err(|_| Error::Binding)?;
+        for signature in &device.signatures {
+            history.apply(signature, timestamp).map_err(|_| Error::Binding)?;
         }
+        let until = match history.state(timestamp) {
+            State::Active { until } => until,
+            State::Revoked => return Err(Error::Revoked),
+            State::Expired | State::NotYetValid => return Err(Error::Expired),
+            _ => return Err(Error::Binding),
+        };
         let spki = match device.key.public_params() {
             PublicParams::Ed25519(params) => {
                 // RFC 8410 Ed25519 SPKI prefix. No algorithm parameters.
@@ -159,16 +166,12 @@ impl CertificateValidator for Endpoint {
             _ => return Err(Error::Binding),
         };
         let start = u64::from(device.key.created_at().as_secs());
-        let lifetime = sig
-            .key_expiration_time()
-            .and_then(|d| d.as_secs())
-            .ok_or(Error::Expired)?;
         Ok(ValidBinding {
             account: v6(&cert.primary_key),
             device: v6(&device.key),
             spki,
             valid_from: start,
-            valid_until: start + u64::from(lifetime),
+            valid_until: u64::from(until),
             last_refresh: Some(now),
         })
     }

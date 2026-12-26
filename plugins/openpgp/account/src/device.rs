@@ -138,6 +138,31 @@ mod tests {
         let renewal = sign(Change::AuthorizeUntil(until + 86400));
         let revoked = sign(Change::Revoke);
         assert_eq!(revoked.typ(), Some(SignatureType::SubkeyRevocation));
+        use crate::history::{DeviceHistory, State, UpdateError};
+        let now = Timestamp::now();
+        let mut history = DeviceHistory::new(&primary.primary_key, &device).unwrap();
+        assert_eq!(history.state(now), State::Unbound);
+        history.apply(&binding, now).unwrap();
+        assert_eq!(history.state(now), State::Active { until });
+        assert_eq!(history.state(Timestamp::from_secs(until)), State::Expired);
+        let foreign = device_account.to_public_key();
+        let mut wrong = DeviceHistory::new(&foreign.primary_key, &device).unwrap();
+        assert_eq!(wrong.apply(&revoked, now), Err(UpdateError::InvalidSignature));
+        assert_eq!(wrong.state(now), State::Unbound);
+        history.apply(&renewal, now).unwrap();
+        history.apply(&binding, now).unwrap();
+        if renewal.created() == binding.created() {
+            assert_eq!(history.state(now), State::Ambiguous);
+        } else {
+            assert_eq!(history.state(now), State::Active { until: until + 86400 });
+        }
+        history.apply(&revoked, now).unwrap();
+        history.apply(&renewal, now).unwrap();
+        assert_eq!(history.state(now), State::Revoked);
+        let mut reverse = DeviceHistory::new(&primary.primary_key, &device).unwrap();
+        reverse.apply(&revoked, now).unwrap();
+        reverse.apply(&binding, now).unwrap();
+        assert_eq!(reverse.state(now), State::Revoked);
         let signed = SignedPublicSubKey::new(device, vec![binding, renewal, revoked]);
         assert_eq!(signed.signatures.len(), 3);
         signed.verify_bindings(&primary.primary_key).unwrap();
