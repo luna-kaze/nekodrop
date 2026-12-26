@@ -8,6 +8,7 @@ use pgp::{
 };
 use zeroize::Zeroizing;
 pub mod device;
+pub mod history;
 #[cfg(windows)]
 pub mod windows;
 
