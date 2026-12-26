@@ -18,6 +18,8 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+      - working-directory: sdk/open-transfer-identity
+        run: cargo test --offline
       - working-directory: plugins/openpgp/account
         run: |
           set -o pipefail
