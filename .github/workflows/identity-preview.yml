@@ -1,0 +1,50 @@
+---
+name: Identity preview binaries
+'on':
+  push:
+    branches: [ci/identity-preview]
+permissions:
+  contents: read
+jobs:
+  preview:
+    if: github.repository == 'luna-kaze/nekodrop'
+    runs-on: windows-2025
+    timeout-minutes: 65
+    env:
+      CARGO_INCREMENTAL: '0'
+      CARGO_PROFILE_RELEASE_CODEGEN_UNITS: '16'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
+        with:
+          workspaces: rust
+          cache-bin: 'false'
+      - name: Build matching client and engine
+        run: ./scripts/build-rust-client.ps1
+      - name: Test packaged engine and AirDrop loopback
+        shell: pwsh
+        run: |
+          $release = 'rust/target/release'
+          & "$release/nekodrop-engine.exe" --selftest
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $airdrop = "$release/nekodrop-airdrop.exe"
+          Copy-Item "$release/nekodrop-engine.exe" $airdrop
+          python -I scripts/test-airdrop-loopback.py $airdrop
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          New-Item -ItemType Directory preview
+          Copy-Item "$release/nekodrop-gpui.exe" preview/nekodrop.exe
+          Copy-Item "$release/nekodrop-engine.exe" preview/
+          Get-FileHash preview/*.exe | ForEach-Object {
+            $line = "$($_.Hash)  $(Split-Path $_.Path -Leaf)"
+            $line | Add-Content preview/SHA256SUMS -Encoding ascii
+            Write-Output "::notice::$line"
+          }
+          $env:GITHUB_SHA | Set-Content preview/commit.txt -Encoding ascii
+      - uses: actions/upload-artifact@v4
+        with:
+          name: identity-preview-${{ github.sha }}
+          path: preview/
+          retention-days: 7
+          if-no-files-found: error
