@@ -7,6 +7,7 @@ use pgp::{
     types::{KeyDetails, KeyVersion, SecretParams},
 };
 use zeroize::Zeroizing;
+pub mod admin;
 pub mod device;
 pub mod history;
 #[cfg(windows)]
@@ -50,12 +51,20 @@ pub enum Error {
 /// Create a v6 certification-only primary. The device key must be enrolled
 /// separately: do not silently fall back to software if hardware is unavailable.
 pub fn create(code: &RecoveryCode) -> Result<Enrollment, Error> {
-    let mut key = primary()
+    export_recovery(generate_primary()?, code)
+}
+
+fn generate_primary() -> Result<SignedSecretKey, Error> {
+    let key = primary()
         .build()
         .map_err(|_| Error::Generation)?
         .generate(&mut rand::rng())
         .map_err(|_| Error::Generation)?;
     key.verify_bindings().map_err(|_| Error::InvalidMaterial)?;
+    Ok(key)
+}
+
+fn export_recovery(mut key: SignedSecretKey, code: &RecoveryCode) -> Result<Enrollment, Error> {
     let fingerprint = key.fingerprint().to_string();
     let certificate = key
         .to_public_key()
@@ -94,6 +103,10 @@ pub fn check_recovery(bytes: &[u8], expected: &str, code: &RecoveryCode) -> Resu
 }
 
 fn unlock(bytes: &[u8], expected: &str, code: &RecoveryCode) -> Result<SignedSecretKey, Error> {
+    unlock_primary(bytes, expected, code.reveal())
+}
+
+fn unlock_primary(bytes: &[u8], expected: &str, password: &str) -> Result<SignedSecretKey, Error> {
     use pgp::types::{PublicParams, S2kParams, StringToKey};
     if bytes.is_empty() || bytes.len() > 64 * 1024 {
         return Err(Error::InvalidMaterial);
@@ -130,7 +143,7 @@ fn unlock(bytes: &[u8], expected: &str, code: &RecoveryCode) -> Result<SignedSec
     }
     key.verify_bindings().map_err(|_| Error::InvalidMaterial)?;
     key.primary_key
-        .remove_password(&code.reveal().into())
+        .remove_password(&password.into())
         .map_err(|_| Error::Unlock)?;
     Ok(key)
 }

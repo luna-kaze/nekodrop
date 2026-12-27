@@ -2,7 +2,7 @@
 //! In-memory full TLS 1.3 handshake. Both parties pre-pin the other's freshly
 //! generated test certificate. No trust-on-first-use or production key store.
 use nekodrop_openpgp_account::{
-    create,
+    admin::{create_primary, AdminKey},
     device::{sign_update, Change},
     RecoveryCode,
 };
@@ -30,8 +30,9 @@ fn v6(key: &impl KeyDetails) -> Fingerprint {
     Fingerprint::V6(key.fingerprint().as_bytes().try_into().unwrap())
 }
 fn endpoint(p256: bool) -> Endpoint {
-    let code = RecoveryCode::generate();
-    let enrollment = create(&code).unwrap();
+    let admin = AdminKey::generate();
+    let (enrollment, vault) = create_primary(&RecoveryCode::generate(), &admin).unwrap();
+    drop(enrollment.recovery);
     let mut public = SignedPublicKey::from_bytes(&enrollment.certificate[..]).unwrap();
     let algorithm = if p256 {
         &rcgen::PKCS_ECDSA_P256_SHA256
@@ -60,9 +61,9 @@ fn endpoint(p256: bool) -> Endpoint {
         .unwrap()
     };
     let sig = sign_update(
-        &enrollment.recovery,
+        &vault,
         &enrollment.fingerprint,
-        &code,
+        &admin,
         &device,
         &device.fingerprint().to_string(),
         Change::AuthorizeUntil(Timestamp::now().as_secs() + 3600),
