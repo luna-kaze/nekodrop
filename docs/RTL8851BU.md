@@ -1,6 +1,6 @@
-# RTL8851BU（`0BDA:B851`）— 实验性适配
+# RTL8851BU（`0BDA:B851`）— 白银级适配
 
-状态：**内置、实验性、按需接管（On-Demand / dedicated，只用 AirDrop）**。
+状态：**内置、白银级、仅按需接管（On-Demand，只用 AirDrop）**。
 已在 Windows 10 Pro 22H2（19045）+ iPhone（iOS 27.2.1）上实测：
 
 - iPhone → PC 与 PC → iPhone 的 **1 GB 双向 AirDrop 均完整成功**（`confirmed:true` / 已存储）；
@@ -10,6 +10,20 @@
 
 NekoDrop 只把 WLAN 的 `MI_02` 绑定到 WinUSB，`MI_00` 蓝牙保留给 Windows（必须保留；不要禁用/替换它）。
 `nekodrop-radio-rtl.exe --usb 0bda:b851 --retries 62` 启动无线电后端。需要外置 BLE 适配器的时代在这张卡上结束。
+
+## 分级与验证
+
+当前分级：**白银**。双向传输已达到黄金级的要求，归还 Wi-Fi 还需要在正式构建上再确认（[#779](https://github.com/zheznanohana/nekodrop/pull/779)）。以下数据来自一台 PC、一台 iPhone 和一个路由器。
+
+| 项目 | 结果 |
+|---|---|
+| 空闲归还后自动连回 Wi-Fi（2026-12-26，3 次） | 18.4 / 51.3 / 41.4 秒；第 2 次连上后短暂掉线，又自动连回 |
+| WLAN 查询卡住约 5 分钟 | 早先版本出现过，上面 3 次没有出现 |
+| 591 MB 视频，默认设置 | iPhone→PC 平均 7.05 MiB/s，PC→iPhone 平均 3.97 MiB/s |
+| 591 MB 视频，打开 `highThroughput` | iPhone→PC 平均 8.03 MiB/s，PC→iPhone 平均 3.55 MiB/s，有一次传输中断，发现也变慢 |
+
+- `highThroughput` 对这张卡得不偿失，建议保持关闭。
+- 上面的归还测试使用了一个「WPA3 连不上时把配置改为 WPA2」的做法，正式版本没有采用，因为它会永久降低已保存网络的安全性。如果归还后连不上，而路由器只支持 WPA2，请在 Windows 里删除这个网络再重新连接一次。
 
 ## 硬件与冷启动
 

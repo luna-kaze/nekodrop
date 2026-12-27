@@ -59,7 +59,7 @@ nekodrop drives the Wi-Fi chip directly from user mode so Windows can speak Appl
 | **Realtek RTL8852BE** | `B852` `B85B` | On-Demand (native Wi-Fi kept by Windows) | 🧪 **Experimental** (`nekodrop-radio-rtl.exe` / `devourer` 8852B PCIe non-V1 AX DMA + 32-bit `< 4 GiB` DMA). Hardware bring-up, firmware boot (`u2_nicce`), ch 149 / 80 MHz RXQ/RPQ DMA loop, and clean vendor-driver hand-back verified on `10EC:B852`; two-way AirDrop with an iPhone tested on that PC: about 32 MB/s from and 36–40 MB/s to the iPhone (372 MB video, ch 149 / 80 MHz). The card's own Bluetooth pauses while a transfer runs |
 | **Realtek RTL8822CE** | `C822` | On-Demand (native Wi-Fi kept by Windows) | 🧪 **Experimental** (`nekodrop-radio-rtl.exe` / `devourer` 8822C on the 88xx ring plane). Firmware boot, two-way AirDrop with an iPhone and hand-back to the Windows driver tested on one PC ([#462](https://github.com/zheznanohana/nekodrop/pull/462)). No frame aggregation yet, so transfers are slower than on the RTL8852 cards |
 | **Realtek RTL8821CE** | `C821` | On-Demand (native Wi-Fi kept by Windows) | Silver · Two-way Mac transfer confirmed on 3.5.0 Stable. [#565](../../../issues/565) |
-| Realtek RTL8851BE (PCIe) | `B851` | On-Demand | 🚧 Planned (PCIe variant untested; USB `0BDA:B851` is experimentally supported above) |
+| Realtek RTL8851BE (PCIe) | `B851` | On-Demand | 🚧 Planned (PCIe variant untested; USB `0BDA:B851` is supported, see below) |
 | Realtek RTL8852AE | `8852` | On-Demand | 🗓️ Planned |
 
 ### Realtek USB (`devourer` backend, WinUSB takeover)
@@ -73,8 +73,9 @@ The USB path does not use the PCIe register proxy: `nekodrop-radio-rtl.exe --usb
 | **Realtek RTL8832CU / RTL8852CU** (C8852C die) | `2357:0150` (TP-Link RTL8832CU, `USB\VID_2357&PID_0150`) | On-Demand only (WinUSB, administrator, offline while active) | Gold · TP-Link, 200 MB both ways. [#531](../../../issues/531) |
 | **Realtek RTL8821CU** (Jaguar2 C8821C, 1T1R) | `0BDA:C820` (WLAN interface: `USB\VID_0BDA&PID_C820&MI_02`) | On-Demand only (WinUSB, 40 MHz HT MCS7/40 on 5 GHz / 20 MHz on 2.4 GHz, one spatial stream) | Silver · MI_02 only. External BLE required; beware MI_00 Bluetooth conflict. [#525](../../../issues/525) [#599](../../../issues/599) |
 | **Realtek RTL8811CU** (Jaguar2 C8821C, 1T1R, single Wi-Fi interface) | `0BDA:C811` (`USB\VID_0BDA&PID_C811`) | On-Demand only (WinUSB, 40 MHz HT MCS7/40 on 5 GHz / 20 MHz on 2.4 GHz, one spatial stream) | Silver · Wi-Fi only. Photos tested both ways; retest large files. [#614](../../../issues/614) |
+| **Realtek RTL8851BU** (C8851B, 1T1R) | `0BDA:B851` (WLAN interface: `USB\VID_0BDA&PID_B851&MI_02`) | On-Demand only (WinUSB, 80 MHz 1SS MCS4; no concurrent Wi-Fi) | Silver · Two-way 1 GB AirDrop measured (PC→iPhone 4.6 MiB/s, iPhone→PC 7.5 MiB/s) and built-in Bluetooth keeps working. Three idle hand-backs all rejoined Wi-Fi (18–51 s, one with a brief drop); an earlier build once stalled on WLAN queries for about 5 minutes. [#775](../../../issues/775) [#779](../../../issues/779) |
 
-> **RTL8851BU (`0BDA:B851`) is built-in and experimental, On-Demand only.** Native 8851B RF calibration, BLE/AWDL coexistence, two-way 1 GB AirDrop (PC→iPhone 4.6 MiB/s, iPhone→PC 7.5 MiB/s) and built-in Bluetooth pairing are verified on hardware. `MI_02` is driven over WinUSB while `MI_00` stays on Windows Bluetooth (official B851 Bluetooth filter, then reboot). Concurrent Wi-Fi is not supported; internet over another NIC works while AirDrop is on. See [RTL8851BU.md](RTL8851BU.md).
+> **RTL8851BU (`0BDA:B851`) is built-in, On-Demand only, and rated Silver.** `MI_02` is driven over WinUSB while `MI_00` stays on Windows Bluetooth (install the official B851 Bluetooth driver, then reboot). Concurrent Wi-Fi is not supported; internet over another NIC works while AirDrop is on. See [RTL8851BU.md](RTL8851BU.md).
 
 ---
 

@@ -681,6 +681,26 @@ function New-NekoDriverCertificate {
   }
 }
 
+# Trusts the new driver certificate on this PC. Security software can refuse the
+# write even to an administrator (#787): wait, try again, then try certutil.
+function Add-NekoTrustedCertificate([string]$File, [string]$Store) {
+  $first = ''
+  foreach ($attempt in 1..3) {
+    try {
+      Import-Certificate -FilePath $File -CertStoreLocation "Cert:\LocalMachine\$Store" -ErrorAction Stop | Out-Null
+      return
+    } catch {
+      if (-not $first) { $first = $_.Exception.Message }
+      Write-Warning "Import-Certificate ($Store), attempt ${attempt}: $($_.Exception.Message)"
+      if ($attempt -lt 3) { Start-Sleep -Seconds 2 }
+    }
+  }
+  $tool = Start-Process -FilePath "$env:SystemRoot\System32\certutil.exe" -ArgumentList "-f -addstore $Store `"$File`"" -WindowStyle Hidden -Wait -PassThru
+  if ($tool.ExitCode -ne 0) {
+    throw "Windows refused to trust the driver certificate ($Store): $first Security software may be protecting the certificate store. Pause it, then run the setup again. The previously installed driver is unchanged."
+  }
+}
+
 function Invoke-NekoDriverSigning([scriptblock]$Sign) {
   $cert = New-NekoDriverCertificate
   if (-not $cert.Thumbprint) { throw 'New-SelfSignedCertificate returned no driver certificate' }
@@ -689,7 +709,7 @@ function Invoke-NekoDriverSigning([scriptblock]$Sign) {
       $public = Join-Path $driver 'nekodrop-signing.cer'
       Export-Certificate -Cert $cert -FilePath $public | Out-Null
       foreach ($store in $TrustStores) {
-        Import-Certificate -FilePath $public -CertStoreLocation "Cert:\LocalMachine\$store" | Out-Null
+        Add-NekoTrustedCertificate $public $store
       }
       & $Sign $cert
     } finally {
@@ -724,7 +744,12 @@ if ($SelfTest) {
   # Shadow PKI and store operations only in this scope. No real keys or trust.
   & {
     $Service = 'NekoDropService'
+    function Start-Sleep { }
     function Start-Process($ArgumentList) {
+      if ($ArgumentList -clike '-f -addstore TrustedPublisher "*nekodrop-signing.cer"') {
+        $ops.Add('certutil')
+        return [pscustomobject]@{ ExitCode = [int]($scenario -ne 'certutil') }
+      }
       if ($ArgumentList -cne 'config NekoDropService binPath= "\"C:\Program Files\nekodrop\nekodrop-engine.exe\" service"') {
         throw "Incorrect service command: $ArgumentList"
       }
@@ -747,7 +772,9 @@ if ($SelfTest) {
     }
     function Export-Certificate { }
     function Import-Certificate($CertStoreLocation) {
-      if ($scenario -eq 'import' -and $CertStoreLocation -like '*TrustedPublisher') { throw 'import rejected' }
+      if ($CertStoreLocation -notlike '*TrustedPublisher') { return }
+      if ($scenario -in 'import','certutil') { throw 'import rejected' }
+      if ($scenario -eq 'retry' -and -not $ops.Contains('retry')) { $ops.Add('retry'); throw 'import rejected' }
     }
     function Get-ChildItem($store) {
       foreach ($id in 'old','new') {
@@ -758,7 +785,7 @@ if ($SelfTest) {
     function Remove-Item($LiteralPath, [switch]$DeleteKey) {
       if ($DeleteKey) { $ops.Add('key') } else { $ops.Add($LiteralPath.Split('\')[-1]) }
     }
-    foreach ($scenario in 'create','import','sign','success') {
+    foreach ($scenario in 'create','import','sign','success','retry','certutil') {
       $ops.Clear()
       $failure = ''
       try {
@@ -769,11 +796,13 @@ if ($SelfTest) {
       } catch { $failure = $_.Exception.Message }
       $want = @{
         create = 'CodeSigningCert,Custom'
-        import = 'CodeSigningCert,Custom,key,new'
+        import = 'CodeSigningCert,Custom,certutil,key,new'
+        retry = 'CodeSigningCert,Custom,retry,sign,key,old,old'
+        certutil = 'CodeSigningCert,Custom,certutil,sign,key,old,old'
         sign = 'CodeSigningCert,Custom,sign,key,new,new'
         success = 'CodeSigningCert,Custom,sign,key,old,old'
       }
-      if (($ops -join ',') -ne $want[$scenario] -or ($scenario -eq 'success') -ne ($failure -eq '')) {
+      if (($ops -join ',') -ne $want[$scenario] -or ($scenario -in 'success','retry','certutil') -ne ($failure -eq '')) {
         throw "Driver signing fixture $scenario failed: $ops / $failure"
       }
     }

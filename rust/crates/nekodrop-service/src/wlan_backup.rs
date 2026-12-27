@@ -399,12 +399,14 @@ pub fn restore_and_connect(
                     || ipv4_ready(id)
                     || radio == Some(false)
                     || software_radio_enabled(id) == Some(false)
-                    || wired_up()
                 {
                     return true;
                 }
+                // Also with a cable in: Windows was on this Wi-Fi before (#779). The PC is
+                // online either way then, so a failure does not fail the hand-back.
                 return (is_connected(id) || connect_default(id, preferred, cancel))
-                    && wait_for_ipv4(id, Duration::from_secs(10), cancel);
+                    && wait_for_ipv4(id, Duration::from_secs(10), cancel)
+                    || !cancel() && wired_up();
             }
         }
         std::thread::sleep(Duration::from_secs(1))

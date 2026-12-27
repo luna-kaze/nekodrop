@@ -49,6 +49,7 @@ impl Supervisor {
     }
     pub(super) fn hand_back(&self, epoch: u64, now: Instant) -> Result<()> {
         self.wait_restore();
+        let wired = self.hw.wired();
         let (card, traits, cfg, before, preferred, reconnect, claimed) = {
             let mut s = self.lock();
             s.rt.generation += 1;
@@ -74,7 +75,8 @@ impl Supervisor {
                 s.config.clone(),
                 s.rt.radio_before,
                 preferred,
-                !s.rt.user_off,
+                // With a cable in, only a Wi-Fi network Windows itself was on comes back.
+                !s.rt.user_off && !(wired && s.rt.windows_ssid.is_empty()),
                 s.rt.bind_attempted || s.rt.proxy_ready,
             )
         };

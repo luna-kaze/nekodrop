@@ -166,6 +166,17 @@ let key=format!(r"SYSTEM\CurrentControlSet\Control\Class\{driver}");
 a.radio_id=reg(&key,"NetCfgInstanceId")?;
 (reg(&key,"ComponentId")?.eq_ignore_ascii_case("tap0901")&&a.radio_id.parse()==Ok(a.id)).then_some(a)})
 }
+/// Why `station_tap_find` found nothing, for the log: adapters under our names, and TAP
+/// adapters under any other name.
+pub fn station_tap_missing() -> String {
+    let all = adapters();
+    let named = all.iter().filter(|a| station_tap_is_known_name(&a.name)).count();
+    let other = all
+        .iter()
+        .filter(|a| !station_tap_is_known_name(&a.name) && a.desc.starts_with("TAP-Windows"))
+        .count();
+    format!("{} adapters listed, {named} with a nekodrop name, {other} TAP adapters with another name", all.len())
+}
 pub fn station_tap_has_ipv4_gateway(id: Uuid) -> bool {
     station_tap_find(Some(id)).and_then(|a| a.pair()).is_some()
 }

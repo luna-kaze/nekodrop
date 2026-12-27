@@ -4,6 +4,7 @@
 #undef NDEBUG
 #include <cassert>
 #include <cstdio>
+#include <map>
 #include <string>
 #include <vector>
 
@@ -130,6 +131,37 @@ void test_bg_scan_yield_policy() {
   assert(mt_policy::awdl_busy_for_bg_scan(t, t + 5000ull, false, 0, 0));
 }
 
+void test_per_peer_pm_isolation() {
+  struct FakePeer {
+    uint8_t wcid = 0;
+    uint64_t last_pm_us = 0;
+  };
+
+  std::vector<FakePeer> peers = {
+      {1, 0},
+      {2, 95000000ull},
+  };
+  // Inflight frames belong only to wcid 1; wcid 2's recent PM=1 must not leak to wcid 1.
+  std::map<unsigned, uint8_t> inflight = {{10u, uint8_t{1}}, {11u, uint8_t{1}}};
+  assert(mt_policy::latest_inflight_pm_us(peers, inflight) == 0ull);
+
+  // When wcid 1 itself sends PM=1, its timestamp is returned for #193 protection.
+  peers[0].last_pm_us = 94000000ull;
+  assert(mt_policy::latest_inflight_pm_us(peers, inflight) == 94000000ull);
+
+  // When both wcid 1 and wcid 2 have inflight frames, the most recent PM=1 timestamp wins.
+  inflight[12u] = uint8_t{2};
+  assert(mt_policy::latest_inflight_pm_us(peers, inflight) == 95000000ull);
+
+  // Removing peer 2 leaves no dangling PM timestamp for wcid 2.
+  peers.pop_back();
+  assert(mt_policy::latest_inflight_pm_us(peers, inflight) == 94000000ull);
+
+  // Unassigned wcid 0 is ignored.
+  std::map<unsigned, uint8_t> wcid0 = {{99u, uint8_t{0}}};
+  assert(mt_policy::latest_inflight_pm_us(peers, wcid0) == 0ull);
+}
+
 } // namespace
 
 int main() {
@@ -137,6 +169,7 @@ int main() {
   test_peer_idle_no_underflow();
   test_sta_add_retry_backoff();
   test_bg_scan_yield_policy();
+  test_per_peer_pm_isolation();
   std::printf("test-mt-peer-policy: all tests passed\n");
   return 0;
 }

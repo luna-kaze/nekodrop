@@ -347,7 +347,21 @@ impl HardwareBackend for WindowsHardwareBackend {
         wlan_wake::sync(&self.data, &c.instance_id, &wlan_wake::Cim, cancel)
     }
     fn tap(&self) -> Option<Adapter> {
-        tap_net::station_tap_find(None)
+        // Right after boot the service can be ahead of Windows listing the adapter (#789).
+        let booting = unsafe { windows_sys::Win32::System::SystemInformation::GetTickCount64() } < 300_000;
+        for attempt in 0..if booting { 20 } else { 1 } {
+            if let Some(a) = tap_net::station_tap_find(None) {
+                if attempt > 0 {
+                    tracing::info!("the TAP adapter appeared after {} ms", attempt * 500);
+                }
+                return Some(a);
+            }
+            if booting {
+                std::thread::sleep(Duration::from_millis(500))
+            }
+        }
+        tracing::warn!("no usable TAP adapter; {}", tap_net::station_tap_missing());
+        None
     }
     fn station(
         &self,

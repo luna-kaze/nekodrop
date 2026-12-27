@@ -1146,7 +1146,12 @@ async fn probe_peer(
             (None, true, false)
         }
         Err(ProbeError::Unreachable { kind, detail, .. }) => {
-            log::info!("a receiver at {address} does not answer yet: {detail}");
+            if kind == std::io::ErrorKind::PermissionDenied {
+                // WSAEACCES (10013): this PC itself refused the connection (#786).
+                log::warn!("a receiver at {address} does not answer yet: {detail}; this PC refused the connection itself, usually because of security software, a VPN or a firewall rule");
+            } else {
+                log::info!("a receiver at {address} does not answer yet: {detail}");
+            }
             let refused = kind == std::io::ErrorKind::ConnectionRefused;
             (None, false, refused)
         }

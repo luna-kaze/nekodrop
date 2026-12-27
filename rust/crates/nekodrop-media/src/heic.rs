@@ -25,6 +25,228 @@ pub fn apply_exif_orientation(img: RgbaImage, orientation: u16) -> RgbaImage {
     }
 }
 
+/// A JPEG APP1 segment holds 65535 bytes, less its length field and the `Exif\0\0` header.
+const MAX_EXIF_BYTES: usize = 65535 - 2 - 6;
+
+/// The EXIF block of a HEIC (capture time, camera, location), adjusted for the converted
+/// JPEG: its pixels are already upright (#790). None when it is missing, damaged or too large.
+fn jpeg_exif(path: &Path, w: u32, h: u32) -> Option<Vec<u8>> {
+    let mut input = io::BufReader::new(File::open(path).ok()?);
+    let metadata = ::exif::Reader::new().read_from_container(&mut input).ok()?;
+    let mut data = metadata.buf().to_vec();
+    if data.len() > MAX_EXIF_BYTES {
+        return None;
+    }
+    normalize_exif(&mut data, w, h)?;
+    Some(data)
+}
+
+/// Sets Orientation to 1 and the size fields to `w` x `h`, and drops the embedded thumbnail.
+/// Edits values in place, so every offset (MakerNote, GPS, capture time) stays valid.
+fn normalize_exif(data: &mut [u8], w: u32, h: u32) -> Option<()> {
+    let le = match data.get(..4)? {
+        b"II*\0" => true,
+        b"MM\0*" => false,
+        _ => return None,
+    };
+    let word = |b: &[u8]| -> Option<u16> {
+        let b: [u8; 2] = b.try_into().ok()?;
+        Some(if le { u16::from_le_bytes(b) } else { u16::from_be_bytes(b) })
+    };
+    let long = |b: &[u8]| -> Option<u32> {
+        let b: [u8; 4] = b.try_into().ok()?;
+        Some(if le { u32::from_le_bytes(b) } else { u32::from_be_bytes(b) })
+    };
+    let mut offset = long(data.get(4..8)?)? as usize;
+    for primary in [true, false] {
+        let dir = data.get_mut(offset..).filter(|_| offset >= 8)?;
+        let end = 2 + word(dir.get(..2)?)? as usize * 12;
+        let mut sub = None;
+        for entry in dir.get_mut(2..end)?.chunks_exact_mut(12) {
+            let (tag, kind) = (word(&entry[..2])?, word(&entry[2..4])?);
+            if long(&entry[4..8])? != 1 {
+                continue;
+            }
+            let value = match (primary, tag) {
+                (true, 0x8769) if kind == 4 => {
+                    sub = Some(long(&entry[8..12])? as usize);
+                    continue;
+                }
+                (true, 0x0112) => 1,
+                (true, 0x0100) | (false, 0xa002) => w,
+                (true, 0x0101) | (false, 0xa003) => h,
+                _ => continue,
+            };
+            match kind {
+                3 => {
+                    let v = u16::try_from(value).ok()?;
+                    entry[8..10].copy_from_slice(&if le { v.to_le_bytes() } else { v.to_be_bytes() });
+                }
+                4 => entry[8..12]
+                    .copy_from_slice(&if le { value.to_le_bytes() } else { value.to_be_bytes() }),
+                _ => return None,
+            }
+        }
+        if primary {
+            dir.get_mut(end..end + 4)?.fill(0);
+        }
+        match sub {
+            Some(next) => offset = next,
+            None => break,
+        }
+    }
+    Some(())
+}
+
+/// Splits an ISO-BMFF range into `(type, payload)` boxes; stops at the first damaged one.
+fn bmff_boxes(mut data: &[u8]) -> Vec<([u8; 4], &[u8])> {
+    let mut out = Vec::new();
+    while data.len() >= 8 {
+        let short = u32::from_be_bytes([data[0], data[1], data[2], data[3]]);
+        let kind = [data[4], data[5], data[6], data[7]];
+        let (head, size) = match short {
+            0 => (8, data.len()),
+            1 => {
+                let Some(long) = data.get(8..16).and_then(|b| b.try_into().ok()) else {
+                    break;
+                };
+                (16, usize::try_from(u64::from_be_bytes(long)).unwrap_or(usize::MAX))
+            }
+            n => (8, n as usize),
+        };
+        if size < head || size > data.len() {
+            break;
+        }
+        out.push((kind, &data[head..size]));
+        data = &data[size..];
+    }
+    out
+}
+
+/// The RGB ICC profile of a HEIF file's primary item (#793). WIC hands the pixels over in the
+/// photo's own colour space, so without it a Display P3 photo is shown as sRGB and looks pale.
+/// Follows the item's property links: auxiliary images carry grey profiles of their own.
+fn primary_icc_profile(file: &[u8]) -> Option<Vec<u8>> {
+    fn child<'a>(data: &'a [u8], kind: &[u8; 4]) -> Option<&'a [u8]> {
+        bmff_boxes(data).into_iter().find(|b| b.0 == *kind).map(|b| b.1)
+    }
+    fn take(data: &mut &[u8], n: usize) -> Option<u32> {
+        let v = data.get(..n)?.iter().fold(0u32, |v, b| v << 8 | u32::from(*b));
+        *data = &data[n..];
+        Some(v)
+    }
+    let meta = child(file, b"meta")?.get(4..)?;
+    let mut pitm = child(meta, b"pitm")?;
+    let wide = take(&mut pitm, 4)? >> 24 != 0;
+    let primary = take(&mut pitm, if wide { 4 } else { 2 })?;
+    let iprp = child(meta, b"iprp")?;
+    let properties = bmff_boxes(child(iprp, b"ipco")?);
+    for (_, mut links) in bmff_boxes(iprp).into_iter().filter(|b| b.0 == *b"ipma") {
+        let header = take(&mut links, 4)?;
+        let (id_len, index_len) = (if header >> 24 == 0 { 2 } else { 4 }, 1 + (header & 1) as usize);
+        for _ in 0..take(&mut links, 4)? {
+            let item = take(&mut links, id_len)?;
+            for _ in 0..take(&mut links, 1)? {
+                let index = take(&mut links, index_len)? & if index_len == 2 { 0x7fff } else { 0x7f };
+                if item != primary || index == 0 {
+                    continue;
+                }
+                let Some((kind, body)) = properties.get(index as usize - 1) else {
+                    continue;
+                };
+                if kind != b"colr" || !matches!(body.get(..4), Some(b"prof" | b"rICC")) {
+                    continue;
+                }
+                let icc = &body[4..];
+                if icc.get(16..20) == Some(b"RGB ".as_slice()) && icc.get(36..40) == Some(b"acsp".as_slice()) {
+                    return Some(icc.to_vec());
+                }
+            }
+        }
+    }
+    None
+}
+
+#[cfg(test)]
+mod metadata_tests {
+    use super::*;
+    use ::exif::{In, Reader, Tag, Value};
+
+    fn boxed(kind: &[u8; 4], body: &[u8]) -> Vec<u8> {
+        let mut b = (body.len() as u32 + 8).to_be_bytes().to_vec();
+        b.extend_from_slice(kind);
+        b.extend_from_slice(body);
+        b
+    }
+
+    fn profile(space: &[u8; 4], mark: u8) -> Vec<u8> {
+        let mut icc = vec![mark; 132];
+        icc[16..20].copy_from_slice(space);
+        icc[36..40].copy_from_slice(b"acsp");
+        icc
+    }
+
+    /// Item 1 is an auxiliary grey image, item 2 the primary photo.
+    fn heif(primary: u8) -> Vec<u8> {
+        let colr = |icc: Vec<u8>| boxed(b"colr", &[b"prof".to_vec(), icc].concat());
+        let ipco = boxed(
+            b"ipco",
+            &[colr(profile(b"GRAY", 1)), boxed(b"irot", &[1]), colr(profile(b"RGB ", 2))].concat(),
+        );
+        let ipma = boxed(b"ipma", &[0, 0, 0, 0, 0, 0, 0, 2, 0, 1, 1, 1, 0, 2, 2, 0x82, 3]);
+        let meta = [
+            vec![0; 4],
+            boxed(b"pitm", &[0, 0, 0, 0, 0, primary]),
+            boxed(b"iprp", &[ipco, ipma].concat()),
+        ]
+        .concat();
+        [boxed(b"ftyp", b"heic"), boxed(b"meta", &meta), boxed(b"mdat", &[7; 9])].concat()
+    }
+
+    #[test]
+    fn icc_comes_from_the_primary_item_only() {
+        assert_eq!(primary_icc_profile(&heif(2)), Some(profile(b"RGB ", 2)));
+        assert_eq!(primary_icc_profile(&heif(1)), None);
+        let whole = heif(2);
+        for cut in 0..whole.len() - 17 {
+            assert_eq!(primary_icc_profile(&whole[..cut]), None, "cut at {cut}");
+        }
+    }
+
+    #[test]
+    fn jpeg_keeps_time_and_profile_and_is_upright() {
+        let mut tiff = b"II*\0\x08\0\0\0\x02\0".to_vec();
+        tiff.extend_from_slice(b"\x12\x01\x03\0\x01\0\0\0\x06\0\0\0");
+        tiff.extend_from_slice(b"\x69\x87\x04\0\x01\0\0\0\x26\0\0\0");
+        tiff.extend_from_slice(b"\0\0\0\0\x01\0");
+        tiff.extend_from_slice(b"\x03\x90\x02\0\x14\0\0\0\x38\0\0\0");
+        tiff.extend_from_slice(b"\0\0\0\x002026:01:17 16:10:08\0");
+        normalize_exif(&mut tiff, 1, 1).unwrap();
+        let icc = profile(b"RGB ", 2);
+        let mut jpeg = Vec::new();
+        let mut encoder = JpegEncoder::new_with_quality(&mut jpeg, 92);
+        encoder.set_exif_metadata(tiff).unwrap();
+        encoder.set_icc_profile(icc.clone()).unwrap();
+        encoder.write_image(&[1, 2, 3], 1, 1, ColorType::Rgb8.into()).unwrap();
+        assert!(jpeg.windows(icc.len()).any(|w| w == icc));
+        let x = Reader::new().read_from_container(&mut io::Cursor::new(jpeg)).unwrap();
+        let turn = x.get_field(Tag::Orientation, In::PRIMARY).unwrap();
+        assert_eq!(turn.value.get_uint(0), Some(1));
+        let date = x.get_field(Tag::DateTimeOriginal, In::PRIMARY).unwrap();
+        assert!(matches!(&date.value, Value::Ascii(v) if v[0].as_slice() == b"2026:01:17 16:10:08"));
+    }
+
+    #[test]
+    fn big_endian_and_damaged_exif() {
+        let mut b = *b"MM\0*\0\0\0\x08\0\x01\x01\x12\0\x03\0\0\0\x01\0\x08\0\0\0\0\0\0";
+        normalize_exif(&mut b, 4, 3).unwrap();
+        assert_eq!(&b[18..20], &[0, 1]);
+        for cut in 0..b.len() {
+            assert!(normalize_exif(&mut b[..cut].to_vec(), 4, 3).is_none(), "cut at {cut}");
+        }
+    }
+}
+
 /// Converts a `.heic` / `.heif` photo into a sibling `.jpg` copy using Windows WIC
 /// (requires Microsoft's HEIF Image Extensions on Windows 10/11).
 pub fn try_convert_heic_to_jpg(source_path: &Path) -> Result<PathBuf, MediaError> {
@@ -44,10 +266,19 @@ pub fn try_convert_heic_to_jpg(source_path: &Path) -> Result<PathBuf, MediaError
     let img = decode_image_with_wic_rgba(source_path)?;
     let rgb = image::DynamicImage::ImageRgba8(img).to_rgb8();
     let (w, h) = rgb.dimensions();
+    // Best effort: a photo whose metadata cannot be carried over still gets its JPG.
+    let exif = jpeg_exif(source_path, w, h);
+    let icc = fs::read(source_path).ok().and_then(|b| primary_icc_profile(&b));
 
     save_converted_jpeg(dir, stem, |file| {
         let mut writer = BufWriter::new(file);
-        let encoder = JpegEncoder::new_with_quality(&mut writer, 92);
+        let mut encoder = JpegEncoder::new_with_quality(&mut writer, 92);
+        if let Some(exif) = exif {
+            let _ = encoder.set_exif_metadata(exif);
+        }
+        if let Some(icc) = icc {
+            let _ = encoder.set_icc_profile(icc);
+        }
         encoder
             .write_image(rgb.as_raw(), w, h, ColorType::Rgb8.into())
             .map_err(MediaError::Image)?;

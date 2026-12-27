@@ -6,6 +6,28 @@
 
 ---
 
+## v3.7.2 (Preview / 预览版)
+
+### 中文
+
+- **HEIC 转 JPG**（#790、#793）：转换后的照片保留拍摄时间、相机信息和拍摄地点，广色域照片的颜色不再发灰。拍摄地点会一起写进 JPG，转发前请留意。感谢 [@Everyone-Woohoo](https://github.com/Everyone-Woohoo) 提供补丁和样张。
+- **归还网卡**（#779）：插着网线的电脑，传完文件后也会连回之前用的 Wi-Fi；原来没连 Wi-Fi 的不会自动去连。感谢 [@WYCJames000](https://github.com/WYCJames000)。
+- **RTL8851BU** 升为白银级，说明文档补充了归还和高吞吐开关的实测结果（#779，感谢 [@WYCJames000](https://github.com/WYCJames000)）。
+- **MT7925**（#783）：附近有多台 Apple 设备时，其中一台进入省电不再影响正在传输的另一台。感谢 [@Starship30](https://github.com/Starship30)。
+- **开机后「没有找到 TAP 网卡」**（#789）：开机时会多等一会儿，等 Windows 准备好这块虚拟网卡；仍然找不到时，日志会写明原因。
+- **安装**（#787）：系统拒绝导入驱动证书时会自动重试并换一种方式导入；仍然失败时，会提示可能是安全软件拦截。
+- **诊断**：电脑自己拦下 AirDrop 连接时，日志会直接写明（#786）；小米互传的日志更详细，方便排查传输中断（#791，感谢 [@yanritian](https://github.com/yanritian)）。
+
+### English
+
+- **HEIC to JPG** (#790, #793): converted photos keep the capture time, camera details and location, and wide-colour photos no longer look washed out. The location is now part of the JPG, so check before you pass one on. Thanks to [@Everyone-Woohoo](https://github.com/Everyone-Woohoo) for the patch and sample photos.
+- **Returning the card** (#779): a PC with a network cable plugged in also goes back to the Wi-Fi network it was on after a transfer. If it was not on Wi-Fi before, it does not join one. Thanks to [@WYCJames000](https://github.com/WYCJames000).
+- **RTL8851BU** is now rated Silver, and its notes include measured results for returning the card and for the high-throughput switch (#779, thanks to [@WYCJames000](https://github.com/WYCJames000)).
+- **MT7925** (#783): with several Apple devices nearby, one going into power saving no longer affects a transfer with another. Thanks to [@Starship30](https://github.com/Starship30).
+- **“TAP adapter was not found” after a restart** (#789): nekodrop waits a little longer at boot for Windows to list this virtual adapter. If it is still missing, the log says why.
+- **Setup** (#787): when Windows refuses to import the driver certificate, setup tries again and then another way. If that fails too, the message points to security software as a possible cause.
+- **Diagnostics**: the log now says so when the PC itself blocks an AirDrop connection (#786), and Xiaomi sharing logs more detail about interrupted transfers (#791, thanks to [@yanritian](https://github.com/yanritian)).
+
 ## v3.7.1 (Preview / 预览版)
 
 - **商店**：页面顶部加了分类（界面、协议、账号、联动、工具、主题），主题不用再翻到最底下找。nekodrop 一直开着时，商店也会读到新上架的内容；连不上网时保留上次的列表。

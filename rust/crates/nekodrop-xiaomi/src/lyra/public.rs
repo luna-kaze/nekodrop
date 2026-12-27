@@ -845,19 +845,41 @@ impl PublicSession {
         let (key, port, count) = self
             .open_express()
             .await
-            .map_err(|e| public_err("express", e))?;
+            .map_err(|e| public_err("express", e.as_ref()))?;
+        eprintln!(
+            "Lyra public express: port={port} lanes={count} channel={:?}",
+            self.channel
+        );
         let mut lanes = Vec::new();
-        for _ in 0..count {
+        for lane_no in 0..count {
             let sock = TcpSocket::new_v4()?;
             sock.bind(SocketAddrV4::new(job.local, 0).into())?;
             let _ = nekodrop_transfer::netif::pin_unicast_if_v4(&sock, job.local);
-            let lane = timeout(
+            match timeout(
                 Duration::from_secs(10),
                 sock.connect(SocketAddrV4::new(job.peer, port).into()),
             )
-            .await??;
-            lane.set_nodelay(true)?;
-            lanes.push(lane);
+            .await
+            {
+                Ok(Ok(lane)) => {
+                    lane.set_nodelay(true)?;
+                    lanes.push(lane);
+                }
+                Ok(Err(e)) => {
+                    eprintln!(
+                        "Lyra public lane {lane_no}/{count} connect failed: port={port} {}: {e}",
+                        io_detail(&e)
+                    );
+                    return Err(e.into());
+                }
+                Err(e) => {
+                    eprintln!(
+                        "Lyra public lane {lane_no}/{count} connect timed out: port={port} {}",
+                        io_detail(&e)
+                    );
+                    return Err(e.into());
+                }
+            }
         }
         let task = now().to_string().into_bytes();
         if files.len() == 1 {
@@ -875,10 +897,10 @@ impl PublicSession {
             let data = Self::business(1, 1, &invitation);
             self.post(&data)
                 .await
-                .map_err(|e| public_err("invitation", e))?;
+                .map_err(|e| public_err("invitation", e.as_ref()))?;
             self.receipt(2, 1, None)
                 .await
-                .map_err(|e| public_err("invitation", e))?;
+                .map_err(|e| public_err("invitation", e.as_ref()))?;
         } else {
             let mut invitation = pb_int(1, 1);
             invitation.extend(pb_bytes(2, job.name.as_bytes()));
@@ -900,11 +922,11 @@ impl PublicSession {
                 let data = Self::business_part(1, *part, index + 1 < parts.len());
                 self.post(&data)
                     .await
-                    .map_err(|e| public_err("invitation", e))?;
+                    .map_err(|e| public_err("invitation", e.as_ref()))?;
             }
             self.receipt(2, 1, Some(task.as_slice()))
                 .await
-                .map_err(|e| public_err("invitation", e))?;
+                .map_err(|e| public_err("invitation", e.as_ref()))?;
         }
         let mut done = 0u64;
         let mut last = Instant::now();
@@ -922,33 +944,80 @@ impl PublicSession {
                     bytes(5, tag.as_bytes()),
                 ],
             );
-            self.post(&event).await?;
-            let begin = timeout(Duration::from_secs(15), self.read_event(4)).await??;
+            self.post(&event)
+                .await
+                .map_err(|e| public_err("post stream", e.as_ref()))?;
+            let begin = timeout(Duration::from_secs(15), self.read_event(4))
+                .await
+                .map_err(|e| public_err("stream begin timeout", &e))?
+                .map_err(|e| public_err("read stream begin", e.as_ref()))?;
             let mode = begin.num(2)?;
             ensure(
                 begin.num(1)? == stream && matches!(mode, 1 | 2),
                 "stream mode",
             )?;
+            eprintln!(
+                "Lyra public stream: stream={stream} size={} mode={mode} lanes={}",
+                *size,
+                lanes.len()
+            );
             let mut file = tokio::fs::File::open(path).await?;
             let mut buf = vec![0u8; 256 * 1024];
             let mut offset = 0u64;
             let mut lane_index = 0usize;
+            let mut chunk_index = 0usize;
+            let stream_start = Instant::now();
             loop {
                 let n = file.read(&mut buf).await?;
-                if n == 0 {
+                let eof = n == 0;
+                if eof {
                     ensure(offset == *size, "file changed while sending")?;
-                    self.keep_alive(express::chunk(&mut lanes[lane_index], &key, stream, offset, &[]))
-                        .await?;
-                    break;
+                } else {
+                    ensure(offset + n as u64 <= *size, "file grew while sending")?;
                 }
-                ensure(offset + n as u64 <= *size, "file grew while sending")?;
-                self.keep_alive(express::chunk(&mut lanes[lane_index], &key, stream, offset, &buf[..n]))
-                    .await?;
-                if mode == 2 {
-                    lane_index = (lane_index + 1) % lanes.len();
+                let started = Instant::now();
+                let sent = self
+                    .keep_alive(express::chunk(
+                        &mut lanes[lane_index],
+                        &key,
+                        stream,
+                        offset,
+                        &buf[..n],
+                    ))
+                    .await;
+                let chunk_ms = started.elapsed().as_millis();
+                let elapsed_ms = stream_start.elapsed().as_millis();
+                if let Err(e) = sent {
+                    let detail = io_detail(e.as_ref());
+                    let msg = format!(
+                        "chunk stream={stream} offset={offset} bytes={n} lane={lane_index}/{} chunk_ms={chunk_ms} elapsed_ms={elapsed_ms}{}: {e}",
+                        lanes.len(),
+                        if detail.is_empty() {
+                            String::new()
+                        } else {
+                            format!(" {detail}")
+                        }
+                    );
+                    eprintln!("Lyra public send failed: {msg}");
+                    // Return the original error so callers can still downcast
+                    // the underlying std::io::Error and inspect its raw WinSock code.
+                    return Err(e);
+                }
+                if eof {
+                    break;
                 }
                 offset += n as u64;
                 done += n as u64;
+                if chunk_index < 16 || chunk_index % 8 == 0 {
+                    eprintln!(
+                        "Lyra public chunk: stream={stream} offset={offset} bytes={n} lane={lane_index}/{} chunk_ms={chunk_ms} elapsed_ms={elapsed_ms} done={done}/{total}",
+                        lanes.len()
+                    );
+                }
+                chunk_index += 1;
+                if mode == 2 {
+                    lane_index = (lane_index + 1) % lanes.len();
+                }
                 if last.elapsed().as_millis() >= 120 || done == total {
                     emit(
                         json!({"event":"send","id":&job.id,"state":"sending","done":done,"total":total}),
@@ -956,7 +1025,10 @@ impl PublicSession {
                     last = Instant::now();
                 }
             }
-            let end = timeout(Duration::from_secs(60), self.read_event(5)).await??;
+            let end = timeout(Duration::from_secs(60), self.read_event(5))
+                .await
+                .map_err(|e| public_err("stream end timeout", &e))?
+                .map_err(|e| public_err("read stream end", e.as_ref()))?;
             ensure(
                 end.num(1)? == stream && end.num(2)? == 1,
                 "file not acknowledged",
@@ -965,10 +1037,12 @@ impl PublicSession {
         let mut body = pb_int(1, 2);
         body.extend(pb_bytes(2, &task));
         let data = Self::business(2, 7, &body);
-        self.post(&data).await?;
+        self.post(&data)
+            .await
+            .map_err(|e| public_err("complete post", e.as_ref()))?;
         self.receipt(8, 2, Some(task.as_slice()))
             .await
-            .map_err(|e| public_err("complete", e))?;
+            .map_err(|e| public_err("complete", e.as_ref()))?;
         Ok("sent")
     }
     async fn accept_lane(&mut self) -> Result<express::Media> {
@@ -1056,9 +1130,38 @@ fn lane_data(packet: &[u8], key: &[u8; 32]) -> Result<Vec<u8>> {
 
 fn public_err(
     stage: &'static str,
-    e: impl std::fmt::Display,
+    e: &(dyn std::error::Error + Send + Sync + 'static),
 ) -> Box<dyn std::error::Error + Send + Sync> {
-    format!("Lyra public {stage}: {e}").into()
+    let detail = io_detail(e);
+    if detail.is_empty() {
+        format!("Lyra public {stage}: {e}").into()
+    } else {
+        format!("Lyra public {stage}: {e} ({detail})").into()
+    }
+}
+
+/// Preserve the underlying WinSock error code in diagnostics: 10053 is
+/// WSAECONNABORTED and 10054 is WSAECONNRESET on the Express TCP lanes.
+/// Walk the error chain so wrapped failures from post/read_event/connect also
+/// keep their raw io code.
+fn io_detail(e: &(dyn std::error::Error + Send + Sync + 'static)) -> String {
+    if let Some(io) = e.downcast_ref::<std::io::Error>() {
+        return format!("io kind={:?} raw={:?}", io.kind(), io.raw_os_error());
+    }
+    if e.downcast_ref::<tokio::time::error::Elapsed>().is_some() {
+        return "timeout".to_string();
+    }
+    let mut source = e.source();
+    while let Some(err) = source {
+        if let Some(io) = err.downcast_ref::<std::io::Error>() {
+            return format!("io kind={:?} raw={:?}", io.kind(), io.raw_os_error());
+        }
+        if err.downcast_ref::<tokio::time::error::Elapsed>().is_some() {
+            return "timeout".to_string();
+        }
+        source = err.source();
+    }
+    String::new()
 }
 
 async fn open_public_session(
@@ -1105,7 +1208,7 @@ pub async fn transmit(
     let mut s = open_public_session(&job, endpoint, medium).await?;
     s.send_files(&job, paths)
         .await
-        .map_err(|e| public_err("send", e))
+        .map_err(|e| public_err("send", e.as_ref()))
 }
 
 // ---- receiver / listener ----
@@ -1621,6 +1724,46 @@ mod tests {
         assert_eq!(&ad[19..], b"\x0a\x03\x01\x13\x88");
         let long = advertisement([1, 2, 3, 4], 5000, "一个非常非常非常长的设备名");
         assert!(long[11] <= 15);
+    }
+
+    #[test]
+    fn public_chunk_error_reports_winsock_code() {
+        let boxed: Box<dyn std::error::Error + Send + Sync> =
+            std::io::Error::from_raw_os_error(10053).into();
+        assert!(io_detail(boxed.as_ref()).contains("10053"));
+        assert!(public_err("send", boxed.as_ref())
+            .to_string()
+            .contains("10053"));
+        // The send path returns the original error so callers can downcast it.
+        assert_eq!(
+            boxed.downcast_ref::<std::io::Error>()
+                .and_then(|e| e.raw_os_error()),
+            Some(10053)
+        );
+    }
+
+    #[derive(Debug)]
+    struct WrappedIo(std::io::Error);
+
+    impl std::fmt::Display for WrappedIo {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            write!(f, "wrapped lane failure")
+        }
+    }
+
+    impl std::error::Error for WrappedIo {
+        fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+            Some(&self.0)
+        }
+    }
+
+    #[test]
+    fn public_error_chain_preserves_raw_winsock_code() {
+        let wrapped = WrappedIo(std::io::Error::from_raw_os_error(10054));
+        assert!(io_detail(&wrapped).contains("10054"));
+        assert!(public_err("post", &wrapped)
+            .to_string()
+            .contains("10054"));
     }
 
     #[test]

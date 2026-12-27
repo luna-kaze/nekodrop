@@ -105,4 +105,21 @@ struct StaAddRetry {
   }
 };
 
+/* Returns the most recent PM=1 timestamp among peers that currently have
+ * inflight WCID frames, so an unrelated nearby peer's PM=1 frame never
+ * lowers the stall-flush threshold of the active transfer peer. */
+template <typename PeerRange, typename InflightMap>
+inline uint64_t latest_inflight_pm_us(const PeerRange &peers,
+                                      const InflightMap &inflight_wcid) {
+  uint64_t latest = 0;
+  for (const auto &kv : inflight_wcid) {
+    const uint8_t wcid = kv.second;
+    if (wcid == 0) continue;
+    for (const auto &p : peers) {
+      if (p.wcid == wcid && p.last_pm_us > latest) latest = p.last_pm_us;
+    }
+  }
+  return latest;
+}
+
 } // namespace mt_policy
