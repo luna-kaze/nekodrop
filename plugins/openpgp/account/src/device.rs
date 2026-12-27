@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-only
 //! Primary-side OpenPGP operations. The caller must authenticate the enrollment
 //! channel, verify device possession and obtain separate admin consent first.
-use super::{unlock, Error, RecoveryCode};
+use super::{admin::{AdminKey, AdminVault}, Error};
 use pgp::{
     packet::{
         KeyFlags, PublicSubkey, Signature, SignatureConfig, SignatureType, Subpacket, SubpacketData,
@@ -34,9 +34,9 @@ pub enum Change {
 /// Produces one signed update; a binding must never override an earlier
 /// revocation. The device's private key does not cross this interface.
 pub fn sign_update(
-    recovery: &[u8],
+    vault: &AdminVault,
     account: &str,
-    code: &RecoveryCode,
+    admin: &AdminKey,
     device: &PublicSubkey,
     approved_fingerprint: &str,
     change: Change,
@@ -49,7 +49,7 @@ pub fn sign_update(
     {
         return Err(Error::InvalidMaterial);
     }
-    let key = unlock(recovery, account, code)?;
+    let key = vault.unlock(account, admin)?;
     if key.primary_key.public_params() == device.public_params() {
         return Err(Error::InvalidMaterial);
     }
@@ -97,8 +97,9 @@ mod tests {
     use pgp::composed::{KeyType, SignedPublicSubKey, SubkeyParamsBuilder};
     #[test]
     fn verify_device_lifecycle_with_public_material_only() {
-        let code = RecoveryCode::generate();
-        let enrollment = crate::create(&code).unwrap();
+        let admin = AdminKey::generate();
+        let (enrollment, vault) = crate::admin::create_primary(&crate::RecoveryCode::generate(), &admin).unwrap();
+        drop(enrollment.recovery);
         let device_account = crate::primary()
             .subkey(
                 SubkeyParamsBuilder::default()
@@ -114,14 +115,14 @@ mod tests {
             .unwrap();
         let device = device_account.secret_subkeys[0].signed_public_key().key;
         let fp = device.fingerprint().to_string();
-        let primary = unlock(&enrollment.recovery, &enrollment.fingerprint, &code)
+        let primary = vault.unlock(&enrollment.fingerprint, &admin)
             .unwrap()
             .to_public_key();
         let sign = |change| {
             sign_update(
-                &enrollment.recovery,
+                &vault,
                 &enrollment.fingerprint,
-                &code,
+                &admin,
                 &device,
                 &fp,
                 change,
