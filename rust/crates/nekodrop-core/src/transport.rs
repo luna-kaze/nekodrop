@@ -335,6 +335,7 @@ impl ShareProtocol for Adapter {
                     && old.ask == s.ask
                     && old.service_id == s.service_id
                     && old.apple_id_on == s.apple_id_on
+                    && (self.name != "airdrop" || old.open_pgp_on == s.open_pgp_on)
                     && old.media_format == s.media_format
                     && old.receive == s.receive
                     && (self.name != "xiaomi-lyra" || old.xiaomi_mode == s.xiaomi_mode)

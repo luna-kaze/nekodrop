@@ -976,7 +976,7 @@ mod tests {
     }
 
     #[test]
-    fn parses_all_fifteen_builtin_manifests() {
+    fn parses_all_builtin_manifests() {
         let dir = repo_root().join("app").join("client").join("modules");
         let mut paths: Vec<PathBuf> = std::fs::read_dir(&dir)
             .unwrap_or_else(|e| panic!("read {}: {e}", dir.display()))
@@ -985,7 +985,11 @@ mod tests {
             .filter(|path| path.is_file())
             .collect();
         paths.sort();
-        assert_eq!(paths.len(), 15, "expected 15 built-in manifests, got {paths:?}");
+        assert_eq!(
+            paths.len(),
+            16,
+            "expected 16 built-in manifests, got {paths:?}"
+        );
 
         for path in paths {
             let json = std::fs::read_to_string(&path)

@@ -9,7 +9,8 @@ pub(super) const PLUS_OPTION: usize = 14;
 pub(super) const MTA_V1_OPTION: usize = 15;
 pub(super) const PLUS_NO_FALLBACK_OPTION: usize = 16;
 pub(super) const PLUS_APP_PASSWORD_OPTION: usize = 17;
-const KEYS: [&str; PLUS_APP_PASSWORD_OPTION + 1] = [
+pub(super) const OPENPGP_OPTION: usize = 18;
+const KEYS: [&str; OPENPGP_OPTION + 1] = [
     "Discoverable",
     "LocalSendOn",
     "QuickShareOn",
@@ -28,6 +29,7 @@ const KEYS: [&str; PLUS_APP_PASSWORD_OPTION + 1] = [
     "MtaV1On",
     "AppleIdPlusNoHeaderFallback",
     "AppleIdPlusAppPasswordContacts",
+    "OpenPgpOn",
 ];
 const SHARING_MODULES: [&str; 7] = [
     "mta",
@@ -63,6 +65,7 @@ fn option_required_module(index: usize) -> Option<&'static str> {
         5 => Some("mta"),
         MTA_V1_OPTION => Some(nekodrop_core::modules::Modules::MTA_V1),
         FLOAT_OPTION => Some("dragfloat"),
+        OPENPGP_OPTION => Some(nekodrop_core::modules::Modules::OPENPGP),
         PLUS_OPTION | PLUS_NO_FALLBACK_OPTION | PLUS_APP_PASSWORD_OPTION => {
             Some(nekodrop_core::modules::Modules::APPLE_ID_PLUS)
         }
@@ -250,7 +253,10 @@ impl Ui {
             move |s, w, cx| {
                 if matches!(
                     index,
-                    PLUS_OPTION | PLUS_NO_FALLBACK_OPTION | PLUS_APP_PASSWORD_OPTION
+                    PLUS_OPTION
+                        | PLUS_NO_FALLBACK_OPTION
+                        | PLUS_APP_PASSWORD_OPTION
+                        | OPENPGP_OPTION
                 ) {
                     s.apply_immediate_option(index, w, cx);
                 } else if let Some(v) = s.options.get_mut(index) {

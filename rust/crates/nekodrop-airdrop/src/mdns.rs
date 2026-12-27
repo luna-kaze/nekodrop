@@ -156,6 +156,7 @@ pub enum Value {
     Ptr(String),
     Srv(String, u16),
     Flags(u32),
+    OtiVersion(bool),
     Aaaa(Ipv6Addr),
 }
 
@@ -190,6 +191,9 @@ pub fn response_records(p: &[u8]) -> Vec<(String, u16, u32, Value)> {
             let value = match rtype {
                 TYPE_PTR => decode_name(p, start).filter(|(_, pos)| *pos <= end)
                     .map(|(n, _)| Value::Ptr(n.to_lowercase())),
+                TYPE_TXT if name.rsplit_once('.').is_some() && name.to_ascii_lowercase().strip_suffix(OTI_SERVICE).is_some_and(|prefix| prefix.ends_with('.')) => {
+                    Some(Value::OtiVersion(open_transfer_identity::supports_discovery_v1(&p[start..end])))
+                }
                 TYPE_TXT => cache::flags(&p[start..end]).map(Value::Flags),
                 TYPE_SRV if len >= 7 => {
                     let port = be16(p, start + 4)?;
@@ -215,6 +219,7 @@ pub fn response_records(p: &[u8]) -> Vec<(String, u16, u32, Value)> {
 
 mod cache;
 pub use cache::Instances;
+pub use open_transfer_identity::DNS_SD_SERVICE as OTI_SERVICE;
 
 fn record(out: &mut Vec<u8>, name: &str, rtype: u16, rclass: u16, ttl: u32, rdata: &[u8]) {
     encode_name(name, out);
@@ -708,6 +713,8 @@ impl QueryPacing {
 /// Asks one interface for a service type and keeps what answers.
 pub struct Browser {
     pub instances: Instances,
+    // Same AWDL sockets, but never mix the Apple and OTI endpoint tables.
+    oti: Option<Instances>,
     index: u32,
     own: Option<Ipv6Addr>,
     sock: UdpSocket,
@@ -748,6 +755,7 @@ impl Browser {
         let own = own.or_else(|| crate::netif::link_local_address(index));
         Ok(Browser {
             instances: Instances::new(service_type),
+            oti: None,
             index,
             own,
             sock: open_socket_on(index, own)?,
@@ -763,12 +771,38 @@ impl Browser {
         })
     }
 
+    pub(crate) fn enable_oti(&mut self) {
+        if self.index != 0 && self.instances.service_type() == crate::receiver::SERVICE_TYPE {
+            self.oti = Some(Instances::new(OTI_SERVICE));
+        }
+    }
+
+    /// No endpoint is a peer identity. In particular, these hints must not be
+    /// passed to the AirDrop probe or to Apple contact classification.
+    pub(crate) fn oti_hints(&self, within: Duration) -> Vec<SocketAddrV6> {
+        let Some(cache) = &self.oti else {
+            return Vec::new();
+        };
+        if self.link_faulted() || self.own.is_none() {
+            return Vec::new();
+        }
+        cache
+            .devices(within)
+            .into_iter()
+            .filter(|(addr, _)| addr.is_unicast_link_local() && Some(*addr) != self.own)
+            .map(|(addr, port)| SocketAddrV6::new(addr, port, 0, self.index))
+            .collect()
+    }
+
     /// The local address rotated on this interface: filter the new one out and
     /// forget the old one.
     pub fn set_own(&mut self, own: Ipv6Addr, old: Option<Ipv6Addr>) {
         self.own = Some(own);
         self.reset_pacing();
         self.instances.drop_address(own);
+        if self.oti.is_some() {
+            self.oti = Some(Instances::new(OTI_SERVICE));
+        }
         if let Some(o) = old {
             self.instances.drop_address(o);
         }
@@ -788,8 +822,10 @@ impl Browser {
     }
 
     pub(crate) async fn ask_recent_sender(&self, peer: SocketAddrV6) {
-        let Some(to) = direct_question(peer, self.index, self.own) else { return };
-        let packet = query_qu(&[(crate::receiver::SERVICE_TYPE.to_owned(), TYPE_PTR)]);
+        let Some(to) = direct_question(peer, self.index, self.own) else {
+            return;
+        };
+        let packet = query_qu(&[(self.instances.service_type().to_owned(), TYPE_PTR)]);
         let socket = self.eph_sock.as_ref().unwrap_or(&self.sock);
         // This optional question must not fault the multicast socket or
         // stall the normal browse loop on a missing neighbour.
@@ -831,7 +867,18 @@ impl Browser {
         if self.pacing.wait(self.last_asked.map(|t| t.elapsed()), bulk).is_zero() {
             let now = Instant::now();
             self.last_asked = Some(now);
-            let qs = self.instances.questions_at(now, self.query_step as usize);
+            let mut qs = self.instances.questions_at(now, self.query_step as usize);
+            if let Some(oti) = self.oti.as_ref().filter(|_| !bulk) {
+                // Preserve the primary PTR question and the existing datagram budget.
+                let mut bytes = 12 + qs.iter().map(|(n, _)| n.len() + 6).sum::<usize>();
+                for (name, kind) in oti.questions_at(now, self.query_step as usize) {
+                    if bytes + name.len() + 6 > 1200 {
+                        break;
+                    }
+                    bytes += name.len() + 6;
+                    qs.push((name, kind));
+                }
+            }
             let mode = self.pacing.mode(self.query_step, self.eph_sock.is_some());
             self.pacing.sent();
             self.query_step = self.query_step.wrapping_add(1);
@@ -901,6 +948,9 @@ impl Browser {
             RecvEvent::Sock(Ok((n, SocketAddr::V6(src)))) => {
                 self.link.works(self.index);
                 if src.scope_id() == self.index && Some(*src.ip()) != self.own {
+                    if let Some(oti) = &mut self.oti {
+                        oti.feed(&self.buf[..n], *src.ip());
+                    }
                     let any = self.instances.feed(&self.buf[..n], *src.ip());
                     self.pacing.note(any, false);
                     self.heard += any as u64;
@@ -917,6 +967,9 @@ impl Browser {
             RecvEvent::Eph(Ok((n, SocketAddr::V6(src)))) => {
                 self.link.works(self.index);
                 if src.scope_id() == self.index && Some(*src.ip()) != self.own {
+                    if let Some(oti) = &mut self.oti {
+                        oti.feed(&self.eph_buf[..n], *src.ip());
+                    }
                     let any = self.instances.feed(&self.eph_buf[..n], *src.ip());
                     self.pacing.note(any, true);
                     self.heard += any as u64;
@@ -929,6 +982,9 @@ impl Browser {
             RecvEvent::Forwarded(Ok((fwd_index, src_ip, packet))) => {
                 if fwd_index == self.index && Some(src_ip) != self.own {
                     self.link.works(self.index);
+                    if let Some(oti) = &mut self.oti {
+                        oti.feed(&packet, src_ip);
+                    }
                     let any = self.instances.feed(&packet, src_ip);
                     self.pacing.note(any, false);
                     self.heard += any as u64;

@@ -53,6 +53,7 @@ pub struct AirdropOptions {
     pub service_id: String,
     pub media_format: String,
     pub apple_id_on: bool,
+    pub open_pgp_on: bool,
     pub receive: String,
     pub preserve_timestamps: bool,
     /// Optional Apple ID identity directory containing `certificate.der`,
@@ -90,6 +91,7 @@ impl AirdropOptions {
             service_id: settings.service_id.clone(),
             media_format: settings.media_format.clone(),
             apple_id_on: settings.apple_id_on,
+            open_pgp_on: settings.open_pgp_on,
             receive: settings.receive.clone(),
             preserve_timestamps,
             identity_dir,
@@ -185,6 +187,9 @@ pub fn build_launch_spec(binary: PathBuf, options: &AirdropOptions) -> AirdropLa
         "--outdir".to_string(),
         options.save_folder.to_string_lossy().into_owned(),
     ]);
+    if options.open_pgp_on {
+        args.push("--browse-oti".to_string());
+    }
     if !options.ask {
         args.push("--take-all".to_string());
     }
@@ -726,6 +731,18 @@ mod tests {
     }
 
     #[test]
+    fn oti_browsing_is_opt_in_and_independent_of_apple() {
+        let mut settings = Settings { apple_id_on: false, ..Settings::default() };
+        for enabled in [false, true] {
+            settings.open_pgp_on = enabled;
+            let opts = AirdropOptions::from_settings(&mut settings, false, None);
+            let spec = build_launch_spec(PathBuf::from("nekodrop-airdrop.exe"), &opts);
+            assert_eq!(spec.args.iter().any(|a| a == "--browse-oti"), enabled);
+            assert!(!spec.env.iter().any(|(k, _)| k == "NEKODROP_IDENTITY"));
+        }
+    }
+
+    #[test]
     fn start_reports_missing_binary() {
         let root = test_dir("missing");
         let opts = AirdropOptions::from_settings(&mut Settings::default(), false, None);
@@ -815,6 +832,7 @@ mod tests {
             service_id: "0123456789ab".into(),
             media_format: "original".into(),
             apple_id_on: true,
+            open_pgp_on: false,
             receive: "contacts".into(),
             preserve_timestamps: true,
             identity_dir: Some(id_dir.clone()),

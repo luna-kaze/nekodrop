@@ -359,6 +359,7 @@ fn module_change_settings_patch(
     let mut patch = json!({});
     for (id, key) in [
         (Modules::APPLE_ID_PLUS, "AppleIdPlusOn"),
+        (Modules::OPENPGP, "OpenPgpOn"),
         (Modules::FINDER, "FinderLook"),
         (Modules::RELAY, "RelayOn"),
         (Modules::LOCAL_SEND, "LocalSendOn"),
@@ -370,7 +371,7 @@ fn module_change_settings_patch(
     ] {
         // A fresh account helper installation is not consent.
         if before.has(id) != after.has(id)
-            && (!after.has(id) || id == Modules::APPLE_ID_PLUS || id == Modules::FINDER)
+            && (!after.has(id) || Modules::ACCOUNTS.contains(&id) || id == Modules::FINDER)
         {
             patch[key] = json!(false);
         }

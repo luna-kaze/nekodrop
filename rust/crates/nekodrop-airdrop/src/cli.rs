@@ -29,6 +29,7 @@ struct Args {
     model: String,
     dest: PathBuf,
     ask: bool,
+    browse_oti: bool,
     max_receive_percent: u64,
     iface: String,
     port: u16,
@@ -84,6 +85,7 @@ fn parse_args(raw_args: &[String]) -> Result<ParseOutcome, String> {
     let mut model = DEFAULT_MODEL.to_string();
     let mut outdir = "~/Downloads".to_string();
     let mut ask = true;
+    let mut browse_oti = false;
     let mut max_receive_percent = DEFAULT_MAX_RECEIVE_PERCENT;
     let mut iface = DEFAULT_INTERFACE.to_string();
     let mut port = DEFAULT_PORT;
@@ -105,6 +107,7 @@ fn parse_args(raw_args: &[String]) -> Result<ParseOutcome, String> {
             "--model" => model = valid_model(&next_val("--model")?)?,
             "--outdir" => outdir = next_val("--outdir")?,
             "--take-all" => ask = false,
+            "--browse-oti" => browse_oti = true,
             "--max-receive-percent" => {
                 let v: u64 = next_val("--max-receive-percent")?
                     .parse()
@@ -127,7 +130,7 @@ fn parse_args(raw_args: &[String]) -> Result<ParseOutcome, String> {
             "--trace" => trace = true,
             "-h" | "--help" => {
                 println!(
-                    "Usage: nekodrop-airdrop [--name NAME] [--model MODEL] [--outdir DIR] [--take-all] [--max-receive-percent N] [--iface IFACE] [--port PORT] [--flags FLAGS] [--keys DIR] [--loopback] [--peer [ADDR]:PORT] [--trace]"
+                    "Usage: nekodrop-airdrop [--name NAME] [--model MODEL] [--outdir DIR] [--take-all] [--browse-oti] [--max-receive-percent N] [--iface IFACE] [--port PORT] [--flags FLAGS] [--keys DIR] [--loopback] [--peer [ADDR]:PORT] [--trace]"
                 );
                 return Ok(ParseOutcome::Help);
             }
@@ -141,6 +144,7 @@ fn parse_args(raw_args: &[String]) -> Result<ParseOutcome, String> {
         model,
         dest,
         ask,
+        browse_oti,
         max_receive_percent,
         iface,
         port,
@@ -329,12 +333,10 @@ async fn run_async(raw_args: Vec<String>) -> ExitCode {
         args.loopback,
     )));
     let fixed = args.loopback.then_some(args.peers);
-    let looking = Arc::new(tokio::sync::Mutex::new(Looking::new(
-        events.clone(),
-        client_tls.clone(),
-        incoming.clone(),
-        fixed,
-    )));
+    let looking = Arc::new(tokio::sync::Mutex::new(
+        Looking::new(events.clone(), client_tls.clone(), incoming.clone(), fixed)
+            .with_oti_browse(args.browse_oti && !args.loopback),
+    ));
     let sending = Sending::new(
         events.clone(),
         settings.clone(),

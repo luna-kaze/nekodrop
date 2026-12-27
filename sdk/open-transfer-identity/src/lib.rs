@@ -7,6 +7,37 @@
 pub mod wire;
 
 pub const ALPN: &[u8] = b"oti/1";
+/// DNS-SD routing hints only, never authentication or transfer consent.
+pub const DNS_SD_SERVICE: &str = "_oti._tcp.local";
+pub const DNS_SD_TXT: &str = "v=1";
+
+/// Parse DNS-SD's length-prefixed TXT strings. Ignore independent extensions,
+/// but never guess a version from a duplicate or truncated entry.
+pub fn supports_discovery_v1(mut txt: &[u8]) -> bool {
+    let mut found = false;
+    while let Some((&len, rest)) = txt.split_first() {
+        let Some((entry, tail)) = rest.split_at_checked(usize::from(len)) else {
+            return false;
+        };
+        let key = entry.split(|b| *b == b'=').next().unwrap_or_default();
+        if key.eq_ignore_ascii_case(b"v") {
+            if found || !entry.eq_ignore_ascii_case(DNS_SD_TXT.as_bytes()) {
+                return false;
+            }
+            found = true;
+        }
+        txt = tail;
+    }
+    found
+}
+
+#[test]
+fn version_hint_requires_one_complete_supported_value() {
+    assert!(supports_discovery_v1(b"\x03V=1\x03x=2"));
+    for bad in [b"".as_slice(), b"\x03v=2", b"\x03v=1\x03V=1", b"\x03v=1\x04x", b"\x01v"] {
+        assert!(!supports_discovery_v1(bad));
+    }
+}
 pub const MAX_CERT: usize = 256 * 1024;
 
 #[derive(Copy, Clone, Debug, Eq, PartialEq, Hash)]
