@@ -23,11 +23,16 @@ pub struct Profile {
     pub busy: bool,
     pub message: String,
 }
+fn account_installed(modules: &Value, module: &str) -> bool {
+    modules
+        .as_array()
+        .is_some_and(|ids| ids.iter().any(|id| id == module))
+}
 fn plus_installed(modules: &Value) -> bool {
-    modules.as_array().is_some_and(|ids| {
-        ids.iter()
-            .any(|id| id == nekodrop_core::modules::Modules::APPLE_ID_PLUS)
-    })
+    account_installed(modules, nekodrop_core::modules::Modules::APPLE_ID_PLUS)
+}
+fn openpgp_installed(modules: &Value) -> bool {
+    account_installed(modules, nekodrop_core::modules::Modules::OPENPGP)
 }
 
 impl Ui {
@@ -89,6 +94,9 @@ impl Ui {
         }
         self.prefs.busy = true;
         self.prefs.message = L::t("prefs.working");
+        let reset_openpgp = name == "set_builtin_modules"
+            && openpgp_installed(&args["modules"])
+                != openpgp_installed(&self.prefs.installed["modules"]);
         let reset_plus = name == "set_builtin_modules"
             && plus_installed(&args["modules"]) != plus_installed(&self.prefs.installed["modules"]);
         cx.spawn(async move |weak, cx| {
@@ -133,6 +141,13 @@ impl Ui {
                             }
                             "set_builtin_modules" => {
                                 // The settings draft stays open across module changes.
+                                if reset_openpgp {
+                                    if let Some(on) =
+                                        ui.options.get_mut(preferences::OPENPGP_OPTION)
+                                    {
+                                        *on = false;
+                                    }
+                                }
                                 // Do not carry a previous Plus choice into a reinstall.
                                 if reset_plus {
                                     for index in [
@@ -251,6 +266,19 @@ impl Ui {
             }
         }
         d = account.place(d, &mut top);
+        // Separate account module, not an Apple login variant.
+        if openpgp_installed(&self.prefs.installed["modules"]) {
+            let mut pgp = forms::Group::new();
+            let y = pgp.row(
+                cx,
+                L::t("store.item.openpgp"),
+                L::t("store.item.openpgp.hint"),
+                40.,
+                false,
+            );
+            pgp.child(self.switch(preferences::OPENPGP_OPTION, y - 10., cx));
+            d = pgp.place(d, &mut top);
+        }
         if !enabled {
             return d.h(px(top));
         }

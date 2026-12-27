@@ -186,8 +186,10 @@ fn install_button(cx: &App, x: f32, y: f32, width: f32, height: f32) -> Div {
 fn settings_tab(module: &str) -> Option<usize> {
     match module {
         "themes" | "dragfloat" | "finder" => Some(0),
-        "appleidplus" => Some(2),
-        "quickshare" | "huaweishare" | "xiaomi" | "localsend" | "mta" | "mtav1" | "relay" => Some(3),
+        "appleidplus" | "openpgp" => Some(2),
+        "quickshare" | "huaweishare" | "xiaomi" | "localsend" | "mta" | "mtav1" | "relay" => {
+            Some(3)
+        }
         _ => None,
     }
 }
@@ -211,7 +213,8 @@ fn official() -> &'static [Value] {
             "mtav1",
             "relay",
             "clash",
-            "appleidplus"
+            "appleidplus",
+            "openpgp"
         )
     })
 }

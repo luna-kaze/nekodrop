@@ -39,6 +39,8 @@ impl Modules {
     pub const VIEW_LIST: &'static str = "list";
     pub const VIEW_GRID: &'static str = "grid";
     pub const APPLE_ID_PLUS: &'static str = "appleidplus";
+    pub const OPENPGP: &'static str = "openpgp";
+    pub const ACCOUNTS: &'static [&'static str] = &[Self::APPLE_ID_PLUS, Self::OPENPGP];
 
     /// Device views in the UI switch's order.
     pub const VIEWS: &'static [&'static str] =
@@ -61,13 +63,14 @@ impl Modules {
         Self::VIEW_LIST,
         Self::VIEW_GRID,
         Self::APPLE_ID_PLUS,
+        Self::OPENPGP,
     ];
 }
 
 /// Loaded enabled-module state from `{app}\modules.json`.
 ///
 /// When `modules.json` is missing or unreadable (dev builds / legacy installs),
-/// `managed` is `false` and legacy modules remain enabled; Apple ID Plus requires explicit installation.
+/// `managed` is `false` and legacy modules remain enabled; account modules require explicit installation.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EnabledModules {
     installed: Option<HashSet<String>>,
@@ -108,7 +111,9 @@ impl EnabledModules {
     /// True when `module` is listed in `modules.json` (or is a legacy module on an unmanaged install).
     pub fn listed(&self, module: &str) -> bool {
         match &self.installed {
-            None => !module.eq_ignore_ascii_case(Modules::APPLE_ID_PLUS),
+            None => !Modules::ACCOUNTS
+                .iter()
+                .any(|id| module.eq_ignore_ascii_case(id)),
             Some(set) => set.contains(&module.to_ascii_lowercase()),
         }
     }
@@ -186,6 +191,9 @@ impl EnabledModules {
         }
         if !self.has(Modules::APPLE_ID_PLUS) {
             settings.apple_id_plus_on = false;
+        }
+        if !self.has(Modules::OPENPGP) {
+            settings.open_pgp_on = false;
         }
         settings.device_view = self.resolve_view(Some(&settings.device_view)).to_string();
     }
@@ -777,14 +785,14 @@ mod tests {
 
     #[test]
     fn modules_constants_and_unmanaged_default() {
-        assert_eq!(Modules::ALL.len(), 15);
+        assert_eq!(Modules::ALL.len(), 16);
         assert_eq!(Modules::VIEWS, &["radar", "list", "grid"]);
 
         let dir = test_dir("missing-file");
         let state = load_enabled_modules(&dir.join("modules.json"));
         assert!(!state.is_managed());
         for m in Modules::ALL {
-            assert_eq!(state.has(m), *m != Modules::APPLE_ID_PLUS, "{m}");
+            assert_eq!(state.has(m), !Modules::ACCOUNTS.contains(m), "{m}");
         }
         assert_eq!(state.resolve_view(Some("grid")), "grid");
     }
@@ -837,6 +845,29 @@ mod tests {
         assert!(!broken.is_managed());
         assert!(broken.has(Modules::HUAWEI));
         assert!(!broken.has("AppleIdPlus"));
+        assert!(!broken.has("OpenPGP"));
+    }
+
+    #[test]
+    fn openpgp_requires_consent_and_never_selects_an_apple_provider() {
+        let dir = test_dir("openpgp-opt-in");
+        let path = dir.join("modules.json");
+        save_enabled_modules(&path, &["radar", Modules::OPENPGP]).unwrap();
+        let installed = load_enabled_modules(&path);
+        let mut settings = Settings {
+            apple_id_on: false,
+            ..Settings::default()
+        };
+        installed.apply_to_settings(&mut settings);
+        assert!(!settings.open_pgp_on);
+        settings.open_pgp_on = true;
+        installed.apply_to_settings(&mut settings);
+        assert!(settings.open_pgp_on && !settings.apple_id_on && !settings.apple_id_plus_on);
+        settings.apple_id_on = true;
+        settings.apple_id_plus_on = true;
+        save_enabled_modules(&path, &["radar", Modules::APPLE_ID_PLUS]).unwrap();
+        load_enabled_modules(&path).apply_to_settings(&mut settings);
+        assert!(!settings.open_pgp_on && settings.apple_id_on && settings.apple_id_plus_on);
     }
 
     #[test]

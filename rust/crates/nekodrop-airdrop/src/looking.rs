@@ -147,6 +147,8 @@ struct SelectedPeer {
 }
 
 struct Inner {
+    // Routing hints are not AirDrop peers and carry no authorization.
+    oti: Option<Vec<std::net::SocketAddrV6>>,
     peers: HashMap<String, Peer>,
     shy_said: usize,
     hold_until: HashMap<String, Instant>,
@@ -179,6 +181,7 @@ struct Inner {
 impl Inner {
     fn new() -> Self {
         Inner {
+            oti: None,
             peers: HashMap::new(),
             shy_said: 0,
             hold_until: HashMap::new(),
@@ -540,6 +543,13 @@ impl Looking {
         }
     }
 
+    pub(crate) fn with_oti_browse(self, enabled: bool) -> Self {
+        if enabled {
+            self.inner.lock().unwrap_or_else(|e| e.into_inner()).oti = Some(Vec::new());
+        }
+        self
+    }
+
     fn peer(&self, certificate: &CertificateDer<'_>) -> Option<(Ipv6Addr, u16)> {
         self.inner.lock().unwrap_or_else(|e| e.into_inner()).endpoint(certificate)
     }
@@ -573,6 +583,7 @@ impl Looking {
             return;
         }
         g.own = Some(address);
+        if let Some(hints) = &mut g.oti { hints.clear(); }
         g.addr_gen += 1;
         let now = Instant::now();
         for p in g.peers.values_mut() {
@@ -697,6 +708,9 @@ impl Looking {
             release_search_beacon(&self.inner).await;
             let named: Vec<String> = {
                 let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+                if let Some(hints) = &mut g.oti {
+                    hints.clear();
+                }
                 let list: Vec<String> = g
                     .peers
                     .iter()
@@ -819,6 +833,14 @@ async fn run_looking(
         Browser::new(SERVICE_TYPE, scope, cur_own)
     }).await else { return };
 
+    let browse_oti = inner
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .oti
+        .is_some();
+    if browse_oti {
+        browser.enable_oti();
+    }
     let mut awaiting_beacon = true;
     let mut seen_beacon_epoch: Option<u64> = None;
     let mut retry_beacon = None::<Instant>;
@@ -889,8 +911,23 @@ async fn run_looking(
         let queued = inner.lock().unwrap_or_else(|e| e.into_inner()).beacon.as_ref().is_some_and(|b| b.queued());
         if queued != beacon_queued {
             beacon_queued = queued;
-            events.say("looking", serde_json::json!({"on": true, "beacon": !queued, "waiting": queued,
-                "why": if queued { "waiting for a free Bluetooth advertisement" } else { "" }}));
+            events.say(
+                "looking",
+                serde_json::json!({"on": true, "beacon": !queued, "waiting": queued,
+                "why": if queued { "waiting for a free Bluetooth advertisement" } else { "" }}),
+            );
+        }
+        if browse_oti {
+            let hints = browser.oti_hints(PEER_SILENCE);
+            let mut g = inner.lock().unwrap_or_else(|e| e.into_inner());
+            if g.own == browser.own() {
+                if let Some(previous) = &mut g.oti {
+                    if previous.len() != hints.len() {
+                        log::debug!("AWDL: {} unverified OTI endpoints", hints.len());
+                    }
+                    *previous = hints;
+                }
+            }
         }
         // #431: an interface that stopped working lists nobody; its old peers
         // go away instead of being probed over a dead link.

@@ -75,6 +75,10 @@ impl Instances {
         }
     }
 
+    pub(super) fn service_type(&self) -> &str {
+        &self.type_name
+    }
+
     pub fn feed(&mut self, p: &[u8], source: Ipv6Addr) -> bool {
         self.feed_at(p, source, Instant::now())
     }
@@ -96,15 +100,20 @@ impl Instances {
         let records = response_records(p);
         if records.is_empty() { return false; }
         let summary = log::log_enabled!(log::Level::Debug).then(|| {
-            records.iter().map(|(name, typ, ttl, value)| {
-                let v = match value {
-                    Value::Ptr(s) => format!("PTR {s}"),
-                    Value::Srv(h, p) => format!("SRV {h}:{p}"),
-                    Value::Flags(b) => format!("TXT {b:#x}"),
-                    Value::Aaaa(a) => format!("AAAA {a}"),
-                };
-                format!("{name} t{typ} ttl{ttl} {v}")
-            }).collect::<Vec<_>>().join(" | ")
+            records
+                .iter()
+                .map(|(name, typ, ttl, value)| {
+                    let v = match value {
+                        Value::Ptr(s) => format!("PTR {s}"),
+                        Value::Srv(h, p) => format!("SRV {h}:{p}"),
+                        Value::Flags(b) => format!("TXT {b:#x}"),
+                        Value::OtiVersion(supported) => format!("OTI v1={supported}"),
+                        Value::Aaaa(a) => format!("AAAA {a}"),
+                    };
+                    format!("{name} t{typ} ttl{ttl} {v}")
+                })
+                .collect::<Vec<_>>()
+                .join(" | ")
         });
         self.expire(now);
         let mut buf = self.last_packet.take().map(|(_, _, b)| b).unwrap_or_default();
@@ -139,7 +148,26 @@ impl Instances {
                         insert(&mut self.services, name, Timed::new(service, now, ttl));
                     }
                 }
-                Value::Flags(bits) if name.ends_with(&self.suffix) => {
+                Value::OtiVersion(supported)
+                    if self.type_name == super::OTI_SERVICE && name.ends_with(&self.suffix) =>
+                {
+                    if ttl > 0 && supported {
+                        insert(
+                            &mut self.capabilities,
+                            name,
+                            Timed::new((source, 1), now, ttl),
+                        );
+                    } else if self
+                        .capabilities
+                        .get(&name)
+                        .is_some_and(|v| v.value.0 == source)
+                    {
+                        self.capabilities.remove(&name);
+                    }
+                }
+                Value::Flags(bits)
+                    if self.type_name != super::OTI_SERVICE && name.ends_with(&self.suffix) =>
+                {
                     if ttl > 0 {
                         insert(&mut self.capabilities, name, Timed::new((source, bits), now, ttl));
                     } else if self.capabilities.get(&name).is_some_and(|v| v.value == (source, bits)) {
@@ -245,6 +273,20 @@ impl Instances {
                 None if !service.needs_address && service.source.is_unicast_link_local() => service.source,
                 _ => continue,
             };
+            if self.type_name == super::OTI_SERVICE {
+                // Only direct, same-link advertisements with a live v1 TXT.
+                // A DNS-SD record is never evidence of account ownership.
+                if ptr.value != address
+                    || service.source != address
+                    || !address.is_unicast_link_local()
+                    || !self
+                        .capabilities
+                        .get(name)
+                        .is_some_and(|v| v.until > now && v.value == (address, 1))
+                {
+                    continue;
+                }
+            }
             let heard = ptr.heard;
             if latest.get(&address).is_none_or(|&(h, _)| h < heard) {
                 latest.insert(address, (heard, service.port));
@@ -259,6 +301,33 @@ mod tests {
     use super::*;
     use crate::mdns::{header, record, Service as Published, CLASS_IN};
     const KIND: &str = "_airdrop._tcp.local";
+
+    #[test]
+    fn oti_hints_are_not_apple_peers_or_cross_link_routes() {
+        use crate::mdns::OTI_SERVICE;
+        let t = Instant::now();
+        let peer = "fe80::12".parse().unwrap();
+        let other = "fe80::13".parse().unwrap();
+        let mut apple = Instances::new(KIND);
+        let mut oti = Instances::new(OTI_SERVICE);
+        let service = |kind, txt| Published::new(kind, "temporary", "rnd.local", peer, 8888, txt);
+        let fresh = Duration::from_secs(20);
+        let v1 = service(OTI_SERVICE, "v=1");
+        apple.feed_at(&v1.response(true), peer, t);
+        assert!(apple.devices_at(t, fresh).is_empty());
+        oti.feed_at(&service(KIND, "flags=1019").response(true), peer, t);
+        assert!(oti.devices_at(t, fresh).is_empty());
+        oti.feed_at(&v1.response(true), other, t);
+        assert!(oti.devices_at(t, fresh).is_empty());
+        oti.feed_at(&v1.response(true), peer, t);
+        assert_eq!(oti.devices_at(t, fresh)[&peer].1, 8888);
+        assert!(oti.devices_at(t + fresh + Duration::from_secs(1), fresh).is_empty());
+        oti.feed_at(&service(OTI_SERVICE, "v=2").response(true), peer, t);
+        assert!(oti.devices_at(t, fresh).is_empty());
+        oti.feed_at(&v1.response(true), peer, t);
+        oti.feed_at(&v1.response(false), peer, t);
+        assert!(oti.devices_at(t, fresh).is_empty());
+    }
 
     #[test]
     fn expiry_requeries_address_then_service_and_retires_capabilities() {

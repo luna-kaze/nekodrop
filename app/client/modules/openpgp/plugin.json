@@ -1,0 +1,13 @@
+{
+  "api": 3,
+  "builtin": true,
+  "id": "org.nekodrop.openpgp",
+  "module": "openpgp",
+  "name": "@store.item.openpgp",
+  "description": "@store.item.openpgp.hint",
+  "version": "0.1.0",
+  "kind": "account",
+  "category": "account",
+  "files": [],
+  "publisher": "nekodrop project"
+}

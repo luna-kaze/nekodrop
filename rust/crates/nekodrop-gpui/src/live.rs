@@ -1982,6 +1982,7 @@ async fn run(
                         settings.mta_v1_on,
                         settings.apple_id_plus_no_header_fallback,
                         settings.apple_id_plus_app_password_contacts,
+                        modules.has(Modules::OPENPGP) && settings.open_pgp_on,
                     ];
                     s.version += 1;
                     if !s.race.is_null() || crate::mcp::installed() || access.buffers.saved() || s.mcp.buffers.is_null(){

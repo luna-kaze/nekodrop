@@ -18,7 +18,7 @@
 # run on a build machine without them. The same check is made below instead,
 # before anything is written.
 # -Modules lists the optional parts that are on (comma separated, see
-# $NekoModules below). A manual wildcard install excludes Apple ID Plus;
+# $NekoModules below). A manual wildcard install excludes account modules;
 # name appleidplus explicitly to opt in to the machine-wide Apple Root CA.
 # Setup passes 'auto': keep what the current install has on (modules.json, which
 # the plugin store changes), everything for an install from before modules, and
@@ -390,7 +390,7 @@ function Select-BlockingNekoDropFirewallRules($rules, [string]$installDir) {
 # modules.json only says which are on. The client's --plugin-selftest checks that
 # this list matches Modules.All and app/client/modules/*/plugin.json.
 $NekoModules = @('quickshare', 'huaweishare', 'xiaomi', 'localsend', 'mta', 'mtav1', 'relay', 'clash',
-                 'themes', 'dragfloat', 'finder', 'radar', 'list', 'grid', 'appleidplus')
+                 'themes', 'dragfloat', 'finder', 'radar', 'list', 'grid', 'appleidplus', 'openpgp')
 
 # Setup's -Modules auto: what an update keeps on. Nobody loses a part they had:
 # an install from before modules (no modules.json) keeps everything; one with
@@ -398,7 +398,7 @@ $NekoModules = @('quickshare', 'huaweishare', 'xiaomi', 'localsend', 'mta', 'mta
 function Get-AutoModules([string]$Dir) {
   # Apple ID Plus is new and opt-in: old installs keep everything they had,
   # but do not gain it automatically.
-  $legacy = @($NekoModules | Where-Object { $_ -notin @('appleidplus', 'mtav1') }) -join ','
+  $legacy = @($NekoModules | Where-Object { $_ -notin @('appleidplus', 'openpgp', 'mtav1') }) -join ','
   $current = Join-Path $Dir 'modules.json'
   if (Test-Path -LiteralPath $current) {
     try {
@@ -1154,7 +1154,7 @@ if ($SelfTest) {
   New-Item -ItemType Directory -Force $autoDir | Out-Null
   try {
     if (((Resolve-NekoModules (Get-AutoModules $autoDir).Spec).Chosen -join ',') -ne 'radar') { $fail += 'auto: new install is not AirDrop only' }
-    $legacy = @($NekoModules | Where-Object { $_ -notin @('appleidplus', 'mtav1') }) -join ','
+    $legacy = @($NekoModules | Where-Object { $_ -notin @('appleidplus', 'openpgp', 'mtav1') }) -join ','
     Set-Content -LiteralPath (Join-Path $autoDir 'nekodrop.exe') 'x'
     $mods = Resolve-NekoModules (Get-AutoModules $autoDir).Spec
     if (($mods.Chosen -join ',') -ne $legacy) { $fail += 'auto: an install from before modules lost parts' }
@@ -1385,7 +1385,7 @@ if ("$Modules".Trim() -eq 'auto') {
   $Modules = $auto.Spec
   if ($freshLan) { '  modules: new Windows networking install' } else { "  modules: $($auto.Why)" }
 }
-if ($Modules -eq '*') { $Modules = ($NekoModules | Where-Object { $_ -ne 'appleidplus' }) -join ',' }
+if ($Modules -eq '*') { $Modules = ($NekoModules | Where-Object { $_ -notin @('appleidplus', 'openpgp') }) -join ',' }
 if ($lanShareOnly) { $Modules = (Get-LanShareModules $Modules $freshLan) -join ',' }
 $moduleSet = Resolve-NekoModules $Modules
 "  modules: $(if ($moduleSet.Chosen) { $moduleSet.Chosen -join ', ' } else { '(none)' })"
