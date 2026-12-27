@@ -20,11 +20,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest]
+        os: [ubuntu-latest, windows-2025]
         package: [plugins/openpgp/account, sdk/open-transfer-identity/interop]
-        include:
-          - os: windows-2025
-            package: plugins/openpgp/account
     steps:
       - uses: actions/checkout@v4
         with:
