@@ -1004,6 +1004,11 @@ fn reconcile(
         g.hold_until.retain(|_, &mut t| now < t);
         let held_keys: Vec<String> = g.hold_until.keys().cloned().collect();
         let mut effective = located.clone();
+        if crate::identity::oti::local().is_some() {
+            for addr in g.oti.iter().flatten().filter(|a| a.scope_id() == scope) {
+                effective.insert(format!("oti:{}", addr.ip()), (*addr.ip(), addr.port(), now));
+            }
+        }
         for k in held_keys {
             if let std::collections::hash_map::Entry::Vacant(e) = effective.entry(k) {
                 if let Some(p) = g.peers.get(e.key()) {
@@ -1082,7 +1087,14 @@ fn reconcile(
 
     for (key, target_id, addr, port) in probes {
         let events = events.clone();
-        let tls = tls.clone();
+        let tls = if key.starts_with("oti:") {
+            let Some(ctx) = crate::identity::oti::local() else {
+                continue;
+            };
+            ctx.client.clone()
+        } else {
+            tls.clone()
+        };
         let inner = inner.clone();
         let stop = stop_rx.clone();
         let incoming = incoming.clone();
@@ -1334,7 +1346,19 @@ impl Sending {
 
         let looking = self.looking.clone();
         let settings = self.settings.clone();
-        let tls = self.tls.clone();
+        let tls = if peer_key.starts_with("oti:") {
+            let Some(ctx) = crate::identity::oti::local() else {
+                self.watches
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .remove(&key);
+                fail("gone", Some("OpenPGP identity expired"));
+                return;
+            };
+            ctx.client.clone()
+        } else {
+            self.tls.clone()
+        };
         let watches = self.watches.clone();
         tokio::spawn(async move {
             let prepare = async {

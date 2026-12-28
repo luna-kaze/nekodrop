@@ -54,17 +54,57 @@ impl AdminVault {
 
 /// Generate one primary, independently encrypted for local administration and
 /// offline recovery. No plaintext secret key leaves the account library.
-pub fn create_primary(code: &RecoveryCode, admin: &AdminKey) -> Result<(Enrollment, AdminVault), Error> {
-    let mut primary = generate_primary()?;
+pub fn create_primary(
+    code: &RecoveryCode,
+    admin: &AdminKey,
+) -> Result<(Enrollment, AdminVault), Error> {
+    let primary = generate_primary()?;
     let fingerprint = primary.fingerprint().to_string();
+    let vault = seal_primary(primary, admin)?;
+    let enrollment = export_recovery(vault.unlock(&fingerprint, admin)?, code)?;
+    Ok((enrollment, vault))
+}
+
+/// Restore only a managed primary. Do not import any device or trust state.
+/// The expected fingerprint is supplied independently of the file.
+pub fn restore_primary(
+    bytes: &[u8],
+    expected: &str,
+    code: &RecoveryCode,
+    admin: &AdminKey,
+) -> Result<(Enrollment, AdminVault), Error> {
+    let primary = crate::unlock(bytes, expected, code)?;
+    let certificate = primary
+        .to_public_key()
+        .to_bytes()
+        .map_err(|_| Error::Encoding)?;
+    let vault = seal_primary(primary, admin)?;
+    let checked = vault.unlock(expected, admin)?;
+    if checked
+        .to_public_key()
+        .to_bytes()
+        .map_err(|_| Error::Encoding)?
+        != certificate
+    {
+        return Err(Error::InvalidMaterial);
+    }
+    Ok((
+        Enrollment {
+            fingerprint: expected.to_owned(),
+            certificate,
+            recovery: Zeroizing::new(bytes.to_vec()),
+        },
+        vault,
+    ))
+}
+
+fn seal_primary(mut primary: SignedSecretKey, admin: &AdminKey) -> Result<AdminVault, Error> {
     let password = admin.password();
     primary.primary_key.set_password(&mut rand::rng(), &password.as_str().into())
         .map_err(|_| Error::Generation)?;
-    let vault = AdminVault::from_encrypted(Zeroizing::new(
+    AdminVault::from_encrypted(Zeroizing::new(
         primary.to_bytes().map_err(|_| Error::Encoding)?,
-    ))?;
-    let enrollment = export_recovery(vault.unlock(&fingerprint, admin)?, code)?;
-    Ok((enrollment, vault))
+    ))
 }
 
 #[cfg(test)]
@@ -77,10 +117,31 @@ mod tests {
         let key = AdminKey::generate();
         let (backup, vault) = create_primary(&code, &key).unwrap();
         let fp = &backup.fingerprint;
-        assert_eq!(crate::check_recovery(&backup.recovery, fp, &code).unwrap(), backup.certificate);
-        assert!(matches!(crate::check_recovery(vault.encrypted(), fp, &code), Err(Error::Unlock)));
-        assert!(matches!(vault.unlock(fp, &AdminKey::generate()), Err(Error::Unlock)));
-        assert!(matches!(vault.unlock("wrong", &key), Err(Error::WrongAccount)));
+        assert_eq!(
+            crate::check_recovery(&backup.recovery, fp, &code).unwrap(),
+            backup.certificate
+        );
+        assert!(matches!(
+            crate::check_recovery(vault.encrypted(), fp, &code),
+            Err(Error::Unlock)
+        ));
+        assert!(matches!(
+            vault.unlock(fp, &AdminKey::generate()),
+            Err(Error::Unlock)
+        ));
+        assert!(matches!(
+            vault.unlock("wrong", &key),
+            Err(Error::WrongAccount)
+        ));
+        let replacement = AdminKey::generate();
+        assert!(matches!(
+            restore_primary(&backup.recovery, "wrong", &code, &replacement),
+            Err(Error::WrongAccount)
+        ));
+        let (restored_account, new_vault) =
+            restore_primary(&backup.recovery, fp, &code, &replacement).unwrap();
+        assert_eq!(restored_account.certificate, backup.certificate);
+        assert!(matches!(new_vault.unlock(fp, &key), Err(Error::Unlock)));
         let restored = AdminVault::from_encrypted(backup.recovery).unwrap();
         assert!(matches!(restored.unlock(fp, &key), Err(Error::Unlock)));
     }

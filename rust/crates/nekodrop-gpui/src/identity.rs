@@ -15,6 +15,7 @@ pub struct Profile {
     pub initial_headers: Option<[String; 2]>,
     pub app_password: Option<Entity<Edit>>,
     pub identity: Value,
+    pub(super) pgp: crate::openpgp::Panel,
     pub xiaomi: Value,
     pub xiaomi_mode: Option<&'static str>,
     pub installed: Value,
@@ -70,6 +71,7 @@ impl Ui {
                                 "xiaomi_lyra_status" => ui.prefs.xiaomi = value,
                                 _ => {
                                     ui.install_fields(value, cx);
+                                    ui.refresh_pgp(cx);
                                     if ui.tab == 5 && ui.prefs.shop.catalog.is_null() {
                                         ui.fetch(cx)
                                     }
@@ -277,6 +279,7 @@ impl Ui {
                 false,
             );
             pgp.child(self.switch(preferences::OPENPGP_OPTION, y - 10., cx));
+            self.pgp_rows(&mut pgp, cx);
             d = pgp.place(d, &mut top);
         }
         if !enabled {
@@ -586,7 +589,7 @@ impl Ui {
         }
     }
 }
-fn date(epoch: i64) -> String {
+pub(super) fn date(epoch: i64) -> String {
     let z = epoch.div_euclid(86400) + 719468;
     let era = z.div_euclid(146097);
     let d = z - era * 146097;

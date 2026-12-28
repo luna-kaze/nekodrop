@@ -270,7 +270,8 @@ public sealed partial class App
                     _relayTo[id] = relayTo;
                     EngineLog($"relay: a rule sends {sender}'s files on to {relayTo.Label}");
                 }
-                var autoAccept = ShouldAutoAcceptOffer(Settings.AutoAcceptMode, LocalSendEngine.IsRequest(id),
+                var autoAccept = (bool?)o["manualOnly"] != true &&
+                    ShouldAutoAcceptOffer(Settings.AutoAcceptMode, LocalSendEngine.IsRequest(id),
                     untrustedName, trusted, waits, relayTo is not null, isContact, false,
                     publicXiaomi);
                 var peerId = (string?)o["peer"];

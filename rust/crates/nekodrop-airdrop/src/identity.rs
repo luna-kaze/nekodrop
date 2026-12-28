@@ -18,6 +18,7 @@ use std::sync::{Arc, OnceLock};
 
 #[cfg(windows)]
 mod apple_trust;
+pub(crate) mod oti;
 pub(crate) mod peer;
 
 const CERTIFICATE: &str = "certificate.self-signed.pem";
@@ -496,6 +497,7 @@ pub fn alt_dsid(blob: &[u8]) -> Option<String> {
 /// across requests or fall back to stale contact files on a read error.
 #[derive(Default)]
 pub(crate) struct Snapshot {
+    pub(crate) manual_only: bool,
     pub(crate) record: Option<Vec<u8>>,
     pub(crate) relationship: peer::Relationship,
 }
@@ -503,7 +505,11 @@ pub(crate) struct Snapshot {
 pub(crate) fn snapshot(sender: Option<&[u8]>, certs: &[CertificateDer<'_>]) -> Option<Snapshot> {
     let record = record();
     let relationship = peer::classify(certs, sender, record.as_deref());
-    (relationship.known() || allowed(None)).then_some(Snapshot { record, relationship })
+    (relationship.known() || allowed(None)).then_some(Snapshot {
+        record,
+        relationship,
+        manual_only: false,
+    })
 }
 
 /// Missing credentials must not silently change Contacts Only to Everyone.

@@ -248,6 +248,7 @@ impl Incoming {
         self.events.say(
             "asked",
             json!({"id": key, "sender": sender, "model": model, "files": fl, "links": urls.len(), "urls": urls,
+                   "manualOnly": matches!(relationship, crate::identity::peer::Relationship::OpenPgp(_)),
                    "contact": relationship.known(), "appleRelationship": relationship.label(), "icon": icon, "total": total, "waits": waits, "peer": address, "address": address}),
         );
         (acc, rx)

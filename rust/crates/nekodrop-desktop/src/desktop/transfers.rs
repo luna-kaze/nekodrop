@@ -17,6 +17,7 @@ use std::{
 use uuid::Uuid;
 
 fn auto_accept_offer(protocol: &str, msg: &Value, mode: &str) -> bool {
+    if msg["manualOnly"] == true { return false; }
     match protocol {
         // Neither a legacy contact bit nor a remembered display name proves
         // that the sender owns an identity on the current TLS connection.
@@ -396,7 +397,7 @@ impl Transfers {
     // Re-read certificate material only after the last live transfer completes.
     #[allow(dead_code)]
     pub fn reload_identity(&mut self,core:&CoreRuntime,s:&Settings)->bool{
-        if !s.apple_id_on || !self.workers.contains("airdrop"){return true}
+        if (!s.apple_id_on && !s.open_pgp_on) || !self.workers.contains("airdrop"){return true}
         if !self.incoming.is_empty() || !self.outgoing.is_empty(){return false}
         if core.protocol("protocol.stop",&json!({"protocol":"airdrop"})).is_err(){return false}
         self.workers.remove("airdrop");
@@ -1473,6 +1474,10 @@ mod transfer_parity {
             assert!(!auto_accept_offer("airdrop", &offer, mode));
         }
         assert!(auto_accept_offer("airdrop", &offer, "everyone"));
+        let manual = json!({"manualOnly":true, "appleRelationship":"sameAccount"});
+        for mode in ["everyone", "contacts", "off"] {
+            assert!(!auto_accept_offer("airdrop", &manual, mode));
+        }
         for relation in ["contact", "sameAccount", "stranger", "unknown", ""] {
             let verified = json!({"waits":true,"appleRelationship":relation});
             assert_eq!(auto_accept_offer("airdrop", &verified, "contacts"),
