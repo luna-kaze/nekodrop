@@ -18,6 +18,7 @@ use std::{
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 
 pub(crate) struct Context {
+    root: std::path::PathBuf,
     pub client: Arc<ClientConfig>,
     pub server: Arc<ServerConfig>,
     frame: Vec<u8>,
@@ -64,7 +65,7 @@ pub(crate) fn initialize() -> io::Result<()> {
     );
     let signer = profile::open_device(&bytes, &read("device.ref", 128)?, created)?;
     LOCAL
-        .set(Context::new(&bytes, signer)?)
+        .set(Context::new(&bytes, signer, dir)?)
         .map_err(|_| invalid())
 }
 #[cfg(not(windows))]
@@ -89,7 +90,11 @@ impl rcgen::RemoteKeyPair for Carrier {
     }
 }
 impl Context {
-    fn new(bytes: &[u8], signer: Arc<dyn rustls::sign::SigningKey>) -> io::Result<Self> {
+    fn new(
+        bytes: &[u8],
+        signer: Arc<dyn rustls::sign::SigningKey>,
+        root: std::path::PathBuf,
+    ) -> io::Result<Self> {
         let p = profile::inspect(bytes).map_err(|_| invalid())?;
         let State::Active { until } = p.state else {
             return Err(invalid());
@@ -97,7 +102,11 @@ impl Context {
         if signer.public_key().ok_or_else(invalid)?.as_ref() != p.spki.as_slice() {
             return Err(invalid());
         }
-        let (_, spki) = <x509_parser::prelude::SubjectPublicKeyInfo as x509_parser::prelude::FromDer>::from_der(&p.spki).map_err(|_| invalid())?;
+        use x509_parser::prelude::{FromDer, SubjectPublicKeyInfo};
+        let (rest, spki) = SubjectPublicKeyInfo::from_der(&p.spki).map_err(|_| invalid())?;
+        if !rest.is_empty() {
+            return Err(invalid());
+        }
         let point = spki.subject_public_key.data.to_vec();
         if point.len() != 65 || point[0] != 4 {
             return Err(invalid());
@@ -139,6 +148,7 @@ impl Context {
             client: Arc::new(client),
             server: Arc::new(super::tune_server(server)),
             frame,
+            root,
             primary: sdk::Fingerprint::V6(p.primary_fp),
             until: u64::from(until).min((start.unix_timestamp() + 86400) as u64),
         })
@@ -159,7 +169,7 @@ fn carrier_spki<'a>(der: &'a [u8]) -> Result<&'a [u8], rustls::Error> {
     {
         return Err(bad());
     }
-    Ok(cert.public_key().raw)
+    Ok(cert.tbs_certificate.subject_pki.raw)
 }
 macro_rules! proof_methods {
     () => {
@@ -243,7 +253,9 @@ pub(crate) struct Peer {
     until: u64,
 }
 impl Peer {
-    pub fn current(self) -> bool { now() < self.until && local().is_some() }
+    pub fn current(self) -> bool {
+        now() < self.until && local().is_some()
+    }
 }
 // Only returned after SDK validation, TLS binding and the remote Ready byte.
 struct Binding(OnceLock<Peer>);
@@ -257,7 +269,12 @@ impl sdk::CertificateValidator for Binding {
         let State::Active { until } = p.state else {
             return Err(sdk::Error::Binding);
         };
-        self.0.set(Peer { account: p.primary_fp, device: p.device_fp, until: until.into() })
+        self.0
+            .set(Peer {
+                account: p.primary_fp,
+                device: p.device_fp,
+                until: until.into(),
+            })
             .map_err(|_| sdk::Error::Binding)?;
         Ok(sdk::ValidBinding {
             account: sdk::Fingerprint::V6(p.primary_fp),
@@ -311,7 +328,8 @@ async fn exchange(
     let policy = sdk::Policy {
         local: ctx.primary,
         verified_contacts: &[],
-        contacts_only: inbound && !super::allowed(None),
+        // Only consult local pins after TLS and PGP proofs have both passed.
+        contacts_only: false,
         auto_own: false,
         auto_contacts: false,
         max_age: 0,
@@ -321,8 +339,17 @@ async fn exchange(
     let (verified, decision) = tokio::task::spawn_blocking(move || {
         let _permit = permit;
         let binding = Binding(OnceLock::new());
-        let (_, decision) = sdk::evaluate(&session, &binding, &frame, now(), &policy)?;
-        Ok::<_, sdk::Error>((binding.0.into_inner().ok_or(sdk::Error::Binding)?, decision))
+        let (relationship, decision) = sdk::evaluate(&session, &binding, &frame, now(), &policy)?;
+        let peer = binding.0.into_inner().ok_or(sdk::Error::Binding)?;
+        if inbound && !super::allowed(None) && relationship != sdk::Relationship::SameAccount {
+            let sdk::Fingerprint::V6(owner) = ctx.primary else {
+                return Err(sdk::Error::Binding);
+            };
+            if !nekodrop_openpgp_account::contacts::verified(&ctx.root, &owner, &peer.account) {
+                return Err(sdk::Error::Binding);
+            }
+        }
+        Ok::<_, sdk::Error>((peer, decision))
     })
     .await
     .map_err(|_| invalid())?

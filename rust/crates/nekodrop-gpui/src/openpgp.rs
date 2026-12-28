@@ -3,9 +3,9 @@
 use super::*;
 use nekodrop_core::{
     identity_provider::{AccountProvider, AccountStatus, Namespace},
-    modules::{Modules, load_enabled_modules},
+    modules::{load_enabled_modules, Modules},
 };
-use nekodrop_openpgp_account::{RecoveryCode, history::State, profile};
+use nekodrop_openpgp_account::{history::State, profile, RecoveryCode};
 use std::{
     fs,
     io::{self, Read, Write},
@@ -19,6 +19,8 @@ pub(super) struct Panel {
     code: Option<Arc<RecoveryCode>>,
     restore: Option<[Entity<input::Edit>; 2]>,
     failed: bool,
+    contact: Option<Entity<input::Edit>>,
+    saved: bool,
     revision: u64,
 }
 
@@ -90,10 +92,10 @@ fn save_backup(folder: &Path, data: &[u8]) -> io::Result<()> {
 
 #[cfg(windows)]
 fn provision(path: &Path, code: &RecoveryCode, expected: Option<&str>) -> io::Result<()> {
-    use base64::{Engine, engine::general_purpose::STANDARD};
+    use base64::{engine::general_purpose::STANDARD, Engine};
     use nekodrop_core::identity::lock_to_current_user;
     use nekodrop_openpgp_account::{
-        admin::{AdminKey, create_primary},
+        admin::{create_primary, AdminKey},
         windows::Pending,
     };
     use zeroize::Zeroizing;
@@ -172,6 +174,8 @@ impl Ui {
         panel.revision += 1;
         let revision = panel.revision;
         panel.current = None;
+        panel.contact = None;
+        panel.saved = false;
         if !self
             .options
             .get(preferences::OPENPGP_OPTION)
@@ -196,6 +200,9 @@ impl Ui {
                     if !matches!(&status, Ok(s) if s.source == "pgp.absent") {
                         ui.prefs.pgp.code = None;
                         ui.prefs.pgp.restore = None;
+                    }
+                    if matches!(&status, Ok(s) if s.source == "pgp.bound") {
+                        ui.prefs.pgp.contact = Some(input::Edit::make(cx, String::new(), false));
                     }
                     ui.prefs.pgp.current = Some(status);
                     cx.notify();
@@ -267,6 +274,51 @@ impl Ui {
         .detach();
     }
 
+    fn set_contact(&mut self, trust: bool, cx: &mut Context<Self>) {
+        use nekodrop_openpgp_account::contacts;
+        if self.demo || self.prefs.busy {
+            return;
+        }
+        let panel = &self.prefs.pgp;
+        let (Some(Ok(status)), Some(field)) = (&panel.current, &panel.contact) else {
+            return;
+        };
+        let owner = status.display_account.clone();
+        let text = field.read(cx).text.clone();
+        let revision = panel.revision;
+        self.prefs.busy = true;
+        cx.notify();
+        let job = cx.background_executor().spawn(async move {
+            let provider = OpenPgpProvider::enabled()?;
+            let local = provider.read_public()?.ok_or(io::ErrorKind::NotFound)?;
+            if local.account != owner || !matches!(local.state, State::Active { .. }) {
+                return Err(io::ErrorKind::InvalidData.into());
+            }
+            contacts::set(
+                &provider.0,
+                &local.primary_fp,
+                &contacts::parse(&text)?,
+                trust,
+            )
+        });
+        cx.spawn(async move |weak, cx| {
+            let ok = job.await.is_ok();
+            let _ = weak.update(cx, |ui, cx| {
+                ui.prefs.busy = false;
+                let panel = &mut ui.prefs.pgp;
+                if panel.revision == revision {
+                    panel.failed = !ok;
+                    panel.saved = ok;
+                    if ok {
+                        panel.contact = Some(input::Edit::make(cx, String::new(), false));
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
     pub(super) fn pgp_rows(&self, group: &mut forms::Group, cx: &mut Context<Self>) {
         if !self
             .options
@@ -303,6 +355,31 @@ impl Ui {
                 detail.push_str(&format!(" · {}", identity::date(until)));
             }
             group.row(cx, L::t(&status.source), detail, 0., true);
+            if let Some(field) = &panel.contact {
+                group.row(cx, L::t("pgp.trust"), L::t("pgp.trustHint"), 0., true);
+                let y = group.row(cx, L::t("pgp.fingerprint"), String::new(), 320., true);
+                group.child(at(202., y - 16., 320., 32.).child(field.clone()));
+                let label = if self.prefs.busy {
+                    L::t("prefs.working")
+                } else if panel.saved {
+                    L::t("pgp.saved")
+                } else {
+                    String::new()
+                };
+                let y = group.row(cx, label, String::new(), 268., true);
+                group.child(click(
+                    button(254., y - 15., 130., 30., L::t("pgp.untrust"), false),
+                    1876,
+                    cx,
+                    |ui, _, cx| ui.set_contact(false, cx),
+                ));
+                group.child(click(
+                    button(392., y - 15., 130., 30., L::t("pgp.trust"), true),
+                    1877,
+                    cx,
+                    |ui, _, cx| ui.set_contact(true, cx),
+                ));
+            }
             return;
         }
         if self.prefs.busy {
