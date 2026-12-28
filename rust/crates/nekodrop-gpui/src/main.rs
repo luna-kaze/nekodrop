@@ -9,6 +9,7 @@ use nekodrop_core::{
 use std::{f32::consts::TAU, time::Instant};
 mod about;
 mod identity;
+mod openpgp;
 mod general;
 mod forms;
 mod thai;

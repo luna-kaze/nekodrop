@@ -63,6 +63,7 @@ impl ClientCertVerifier for RequestProof {
 pub(crate) enum Relationship {
     #[default]
     Unknown,
+    OpenPgp([u8; 32]),
     Stranger,
     Contact,
     SameAccount,
@@ -70,7 +71,7 @@ pub(crate) enum Relationship {
 impl Relationship {
     pub(crate) fn label(self) -> &'static str {
         match self {
-            Self::Unknown => "unknown",
+            Self::Unknown | Self::OpenPgp(_) => "unknown",
             Self::Stranger => "stranger",
             Self::Contact => "contact",
             Self::SameAccount => "sameAccount",

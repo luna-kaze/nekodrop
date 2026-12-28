@@ -10,6 +10,7 @@ use zeroize::Zeroizing;
 pub mod admin;
 pub mod device;
 pub mod history;
+pub mod profile;
 #[cfg(windows)]
 pub mod windows;
 
@@ -138,7 +139,7 @@ fn unlock_primary(bytes: &[u8], expected: &str, password: &str) -> Result<Signed
     {
         return Err(Error::InvalidMaterial);
     }
-    if key.fingerprint().to_string() != expected {
+    if !key.fingerprint().to_string().eq_ignore_ascii_case(expected) {
         return Err(Error::WrongAccount);
     }
     key.verify_bindings().map_err(|_| Error::InvalidMaterial)?;

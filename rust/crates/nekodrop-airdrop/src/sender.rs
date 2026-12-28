@@ -329,7 +329,7 @@ async fn connect_tls(
     scope: u32,
     tls: &Arc<ClientConfig>,
     timeout: Duration,
-) -> Result<TlsStream<TcpStream>, ProbeError> {
+) -> Result<(TlsStream<TcpStream>, Option<identity::oti::Peer>), ProbeError> {
     let target = SocketAddr::V6(SocketAddrV6::new(address, port, 0, scope));
     let tcp = match tokio::time::timeout(timeout, TcpStream::connect(target)).await {
         Ok(Ok(s)) => s,
@@ -352,10 +352,23 @@ async fn connect_tls(
     };
     tune_socket(&tcp);
     let connector = TlsConnector::from(tls.clone());
-    let server_name = ServerName::try_from("airdrop.local").unwrap();
+    let oti = identity::oti::is_client(tls);
+    let server_name =
+        ServerName::try_from(if oti { "oti.local" } else { "airdrop.local" }).unwrap();
     let handshake = (timeout + Duration::from_secs(5)).min(Duration::from_secs(30));
     match tokio::time::timeout(handshake, connector.connect(server_name, tcp)).await {
-        Ok(Ok(s)) => Ok(s),
+        Ok(Ok(mut s)) => {
+            let peer = if oti {
+                Some(
+                    identity::oti::client(&mut s)
+                        .await
+                        .map_err(|_| ProbeError::Unwilling("OTI verification failed".into()))?,
+                )
+            } else {
+                None
+            };
+            Ok((s, peer))
+        }
         Ok(Err(e)) => {
             if is_cert_refusal(&e) {
                 return Err(ProbeError::Unwilling(e.to_string()));
@@ -422,6 +435,7 @@ async fn post_plist<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin>(
 
 #[derive(Clone, Default)]
 pub(crate) struct Route {
+    oti: Option<identity::oti::Peer>,
     pub(crate) discover: Duration,
     pub(crate) features: u32,
     history: Arc<Mutex<control::History>>,
@@ -446,12 +460,16 @@ pub async fn receiver_identity(
     tls: Arc<ClientConfig>,
 ) -> Result<Option<ReceiverIdentity>, ProbeError> {
     let started = Instant::now();
-    let stream = connect_tls(address, port, scope, &tls, CONNECT_TIMEOUT).await?;
-    let certificate = leaf(&stream).cloned().ok_or_else(|| ProbeError::Unwilling("missing receiver certificate".into()))?;
+    let (stream, oti) = connect_tls(address, port, scope, &tls, CONNECT_TIMEOUT).await?;
+    let certificate = leaf(&stream)
+        .cloned()
+        .ok_or_else(|| ProbeError::Unwilling("missing receiver certificate".into()))?;
     let mut conn = Conn::new(stream);
     let mut dict = plist::Dictionary::new();
-    if let Some(rec) = identity::record() {
-        dict.insert("SenderRecordData".into(), PlistValue::Data(rec));
+    if !identity::oti::is_client(&tls) {
+        if let Some(rec) = identity::record() {
+            dict.insert("SenderRecordData".into(), PlistValue::Data(rec));
+        }
     }
     let host_hdr = format_host(address, scope);
     let (status, body, _) = post_plist(&mut conn, &host_hdr, "/Discover", &dict, CONNECT_TIMEOUT)
@@ -471,11 +489,36 @@ pub async fn receiver_identity(
     let Some(name) = ans.get("ReceiverComputerName").and_then(|v| v.as_string()).filter(|s| !s.is_empty()) else {
         return Ok(None);
     };
-    let model = ans.get("ReceiverModelName").and_then(|v| v.as_string()).map(str::to_string);
-    let route = Route { discover: started.elapsed(), features: features(&ans).unwrap_or_default(),
-        ..Route::default() };
-    let certs = conn.io.get_ref().1.peer_certificates().unwrap_or_default().to_vec();
-    let remote = ans.get("ReceiverRecordData").and_then(|v| v.as_data()).map(Vec::from);
+    let model = ans
+        .get("ReceiverModelName")
+        .and_then(|v| v.as_string())
+        .map(str::to_string);
+    let route = Route {
+        oti,
+        discover: started.elapsed(),
+        features: features(&ans).unwrap_or_default(),
+        ..Route::default()
+    };
+    if let Some(peer) = oti {
+        return Ok(Some(ReceiverIdentity {
+            name: format!("OpenPGP · {} · {name}", hex::encode_upper(peer.account)),
+            model,
+            certificate,
+            route,
+            relationship: identity::peer::Relationship::Unknown,
+        }));
+    }
+    let certs = conn
+        .io
+        .get_ref()
+        .1
+        .peer_certificates()
+        .unwrap_or_default()
+        .to_vec();
+    let remote = ans
+        .get("ReceiverRecordData")
+        .and_then(|v| v.as_data())
+        .map(Vec::from);
     let relationship = tokio::task::spawn_blocking(move || {
         identity::peer::classify(&certs, remote.as_deref(), identity::record().as_deref())
     }).await.unwrap_or(identity::peer::Relationship::Unknown);
@@ -595,8 +638,15 @@ impl SendWatch {
 
     // Check every new connection, including retries, before /Ask can disclose
     // filenames, a preview or a URL. /Upload uses this same TLS stream.
-    fn connected(&self, stream: &TlsStream<TcpStream>) -> Result<(), DeliverError> {
-        if leaf(stream) != Some(&self.receiver) {
+    fn connected(
+        &self,
+        stream: &TlsStream<TcpStream>,
+        peer: Option<identity::oti::Peer>,
+    ) -> Result<(), DeliverError> {
+        if leaf(stream) != Some(&self.receiver)
+            || self.route.get().and_then(|r| r.oti) != peer
+            || peer.is_some_and(|p| !p.current())
+        {
             return Err(DeliverError::ReceiverChanged);
         }
         self.reached.store(true, Ordering::Release);
@@ -746,7 +796,7 @@ async fn offer(
     watch.stage(Phase::Connect);
     let started = Instant::now();
     let budget = watch.connect_budget();
-    let stream = tokio::select! {
+    let (stream, peer) = tokio::select! {
         _ = watch.abort.notified() => return Err(DeliverError::Cancelled),
         r = connect_tls(address, port, scope, tls, budget) => match r {
             Ok(s) => s,
@@ -764,13 +814,21 @@ async fn offer(
             }
         },
     };
-    watch.connected(&stream)?;
+    watch.connected(&stream, peer)?;
     if let Some(r) = watch.route.get() {
         r.history.lock().unwrap_or_else(|e| e.into_inner()).sample_latency(started.elapsed(), Instant::now());
     }
     watch.stage(Phase::Ask);
     let mut conn = Conn::new(stream);
     let host = format_host(address, scope);
+    let mut sanitized;
+    let body = if identity::oti::is_client(tls) {
+        sanitized = body.clone();
+        sanitized.remove("SenderRecordData");
+        &sanitized
+    } else {
+        body
+    };
     tokio::select! {
         _ = watch.abort.notified() => Err(DeliverError::Cancelled),
         r = post_plist(&mut conn, &host, "/Ask", body, ask_timeout) => match r {
@@ -818,13 +876,19 @@ pub async fn deliver(
 
     // Keep the pinned connection by default (#507). Reconnect only when
     // explicitly asked to close. Never replay an accepted offer.
+    if close && identity::oti::is_client(&tls) {
+        return Err(DeliverError::Failed {
+            reached: true,
+            detail: "OTI consent cannot move to another connection".into(),
+        });
+    }
     if close {
-        let stream = tokio::select! {
+        let (stream, peer) = tokio::select! {
             _ = watch.abort.notified() => return Err(DeliverError::Cancelled),
             r = connect_tls(address, port, scope, &tls, watch.connect_budget()) =>
                 r.map_err(|e| DeliverError::Failed { reached: true, detail: e.to_string() })?,
         };
-        watch.connected(&stream)?;
+        watch.connected(&stream, peer)?;
         conn = Conn::new(stream);
     }
     let flags = plist::from_bytes::<plist::Dictionary>(&reply).ok().as_ref().and_then(features)

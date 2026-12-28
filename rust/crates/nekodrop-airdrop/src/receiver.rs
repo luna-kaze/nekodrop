@@ -426,7 +426,7 @@ impl Receiving {
         let (stop_tx, stop_rx) = watch::channel(false);
         self.stop_tx = Some(stop_tx);
 
-        let acceptor = TlsAcceptor::from(self.tls.clone());
+        let acceptor = self.tls.clone();
         let settings = self.settings.clone();
         let incoming = self.incoming.clone();
         let loopback = self.loopback;
@@ -482,7 +482,25 @@ impl Receiving {
             let rx = stop_rx;
             let (address_tx, address_rx) = watch::channel(address);
             self.address_tx = Some(address_tx);
-            self.announcer_task = Some(tokio::spawn(mdns::announce(svc, index, rx, address_rx)));
+            self.announcer_task = Some(tokio::spawn(async move {
+                if identity::oti::local().is_some() {
+                    let instance = hex::encode(rand::random::<[u8; 16]>());
+                    let oti = mdns::Service::new(
+                        mdns::OTI_SERVICE,
+                        &instance,
+                        &format!("{instance}.local"),
+                        address,
+                        port,
+                        open_transfer_identity::DNS_SD_TXT,
+                    );
+                    tokio::join!(
+                        mdns::announce(svc, index, rx.clone(), address_rx.clone()),
+                        mdns::announce(oti, index, rx, address_rx)
+                    );
+                } else {
+                    mdns::announce(svc, index, rx, address_rx).await;
+                }
+            }));
         }
 
         log::info!("receiving as {name} on port {port} into {}", dest.display());
@@ -518,18 +536,43 @@ impl Receiving {
     }
 }
 
+async fn accept_identity(
+    tcp: TcpStream,
+    apple: Arc<ServerConfig>,
+) -> std::io::Result<(
+    tokio_rustls::server::TlsStream<TcpStream>,
+    Option<identity::oti::Peer>,
+)> {
+    if identity::oti::local().is_none() {
+        return Ok((TlsAcceptor::from(apple).accept(tcp).await?, None));
+    }
+    let hello = tokio_rustls::LazyConfigAcceptor::new(Default::default(), tcp).await?;
+    let oti = hello
+        .client_hello()
+        .alpn()
+        .is_some_and(|mut ids| ids.any(|id| id == open_transfer_identity::ALPN));
+    if !oti {
+        return Ok((hello.into_stream(apple).await?, None));
+    }
+    let ctx =
+        identity::oti::local().ok_or_else(|| std::io::Error::other("expired OTI identity"))?;
+    let mut stream = hello.into_stream(ctx.server.clone()).await?;
+    let peer = identity::oti::server(&mut stream).await?;
+    Ok((stream, Some(peer)))
+}
+
 async fn serve_tls(
     tcp: TcpStream,
     peer_addr: std::net::SocketAddrV6,
     peer_ip: String,
-    acceptor: TlsAcceptor,
+    acceptor: Arc<ServerConfig>,
     settings: Settings,
     incoming: Arc<Incoming>,
     mut stop_rx: watch::Receiver<bool>,
 ) {
     let peer_port = peer_addr.port();
-    let tls = tokio::select! {
-        r = tokio::time::timeout(HANDSHAKE_TIMEOUT, acceptor.accept(tcp)) => match r {
+    let (tls, verified) = tokio::select! {
+        r = tokio::time::timeout(HANDSHAKE_TIMEOUT, accept_identity(tcp, acceptor)) => match r {
             Ok(Ok(s)) => s,
             Ok(Err(e)) => {
                 log::info!("TLS handshake with [{peer_ip}]:{peer_port} failed: {e}");
@@ -543,6 +586,7 @@ async fn serve_tls(
         _ = stop_rx.changed() => return,
     };
 
+    let oti = verified.is_some();
     let mut conn = Conn::new(tls);
     let mut accepted: Option<Arc<Accepted>> = None;
 
@@ -556,6 +600,16 @@ async fn serve_tls(
         };
         let method = head.first.as_str();
         let path = head.second.as_str();
+        if oti
+            && (!verified.is_some_and(|p| p.current())
+                || method != "POST"
+                || !matches!(
+                    (path, accepted.is_some()),
+                    ("/Ask" | "/Discover", false) | ("/Upload", true)
+                ))
+        {
+            break;
+        }
         match method {
             "HEAD" => {
                 let _ = conn.respond(200, &[("Content-Length", "0".into())], &[]).await;
@@ -570,8 +624,17 @@ async fn serve_tls(
                     .await;
             }
             "POST" if path == "/Upload" => {
-                let keep = handle_upload(&mut conn, &head, &mut accepted, &peer_ip, &settings, &incoming, &mut stop_rx).await;
-                if !keep {
+                let keep = handle_upload(
+                    &mut conn,
+                    &head,
+                    &mut accepted,
+                    &peer_ip,
+                    &settings,
+                    &incoming,
+                    &mut stop_rx,
+                )
+                .await;
+                if oti || !keep {
                     break;
                 }
             }
@@ -590,9 +653,25 @@ async fn serve_tls(
                 };
                 let certs = conn.io.get_ref().1.peer_certificates().unwrap_or_default().to_vec();
                 let checked = tokio::task::spawn_blocking(move || {
-                    let dict = plist::from_bytes::<PlistValue>(&body).ok()
-                        .and_then(|v| v.into_dictionary()).unwrap_or_default();
-                    let result = identity::snapshot(dict.get("SenderRecordData").and_then(|v| v.as_data()), &certs);
+                    let dict = plist::from_bytes::<PlistValue>(&body)
+                        .ok()
+                        .and_then(|v| v.into_dictionary())
+                        .unwrap_or_default();
+                    let result = if let Some(peer) = verified.filter(|p| p.current()) {
+                        // A verified OpenPGP binding never confers Apple contact status.
+                        Some(identity::Snapshot {
+                            manual_only: true,
+                            record: None,
+                            relationship: identity::peer::Relationship::OpenPgp(peer.account),
+                        })
+                    } else if oti {
+                        None
+                    } else {
+                        identity::snapshot(
+                            dict.get("SenderRecordData").and_then(|v| v.as_data()),
+                            &certs,
+                        )
+                    };
                     (dict, result)
                 }).await;
                 let Ok((dict, Some(snapshot))) = checked else {
@@ -603,6 +682,9 @@ async fn serve_tls(
                     let sc = if snapshot.relationship.known() { 200 } else { 100 };
                     let reply = identity_plist(&settings, Some(sc), snapshot.record);
                     if answer(&mut conn, &reply, false).await.is_err() {
+                        break;
+                    }
+                    if oti {
                         break;
                     }
                     // A successful /Discover confirms reachability, not a listening
@@ -777,7 +859,13 @@ async fn handle_ask<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin>(
             incoming.ask_abandoned(&previous);
         }
     }
-    let waits = settings.lock().unwrap_or_else(|e| e.into_inner()).ask;
+    let sender_val = match relationship {
+        identity::peer::Relationship::OpenPgp(fp) => {
+            serde_json::Value::String(format!("OpenPGP · {}", hex::encode_upper(fp)))
+        }
+        _ => sender_val,
+    };
+    let waits = snapshot.manual_only || settings.lock().unwrap_or_else(|e| e.into_inner()).ask;
     let (acc, rx_opt) = incoming.open_with_identity(
         sender_val,
         model_val,

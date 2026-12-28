@@ -191,6 +191,7 @@ impl Desktop {
     }
 }
 pub enum Action {
+    OpenPgpChanged,
     IgnoreLink(String),
     Links(nekodrop_core::linked_devices::Book),
     LinkedBatch(Vec<Value>),
@@ -1188,6 +1189,11 @@ async fn run(
                     Action::Stop => {
                         engine_log.enqueue("desktop: stop requested");
                         break;
+                    }
+                    Action::OpenPgpChanged => {
+                        renewal.reload = true;
+                        s.identity_revision += 1;
+                        dirty = true;
                     }
                     Action::Request("hardware_options",args,tx)=>{
                         let result=(||->Reply{

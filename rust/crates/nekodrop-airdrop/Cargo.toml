@@ -13,6 +13,9 @@ path = "src/bin/engine.rs"
 [dependencies]
 nekodrop-transfer.workspace = true
 open-transfer-identity = { path = "../../../sdk/open-transfer-identity" }
+nekodrop-openpgp-account = { path = "../../../plugins/openpgp/account" }
+time = "0.3"
+x509-parser = "0.18"
 nekodrop-appleid-tpm = { path = "../nekodrop-appleid-tpm" }
 base64.workspace = true
 hex.workspace = true
@@ -34,7 +37,6 @@ libc = "0.2"
 
 [target.'cfg(windows)'.dependencies]
 sha2.workspace = true
-x509-parser = "0.18"
 windows-sys = { workspace = true, features = ["Win32_Security_Cryptography"] }
 windows = { version = "0.58", features = [
     "Devices_Bluetooth",

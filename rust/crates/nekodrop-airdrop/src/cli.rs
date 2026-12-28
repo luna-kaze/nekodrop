@@ -285,6 +285,9 @@ async fn run_async(raw_args: Vec<String>) -> ExitCode {
     identity::log_apple();
     let events = Events::stdout();
 
+    if args.browse_oti && !args.loopback && identity::oti::initialize().is_err() {
+        log::info!("OpenPGP is enabled but no active hardware identity is available");
+    }
     let server_tls = match identity::server_config(&args.keys) {
         Ok(cfg) => cfg,
         Err(e) => {
@@ -335,7 +338,7 @@ async fn run_async(raw_args: Vec<String>) -> ExitCode {
     let fixed = args.loopback.then_some(args.peers);
     let looking = Arc::new(tokio::sync::Mutex::new(
         Looking::new(events.clone(), client_tls.clone(), incoming.clone(), fixed)
-            .with_oti_browse(args.browse_oti && !args.loopback),
+            .with_oti_browse(args.browse_oti && !args.loopback && identity::oti::local().is_some()),
     ));
     let sending = Sending::new(
         events.clone(),
