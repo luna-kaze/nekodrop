@@ -67,7 +67,8 @@ jobs:
           Copy-Item -LiteralPath 'rust/target/release/nekodrop-airdrop.exe' `
             -Destination (Join-Path $pkg 'nekodrop-airdrop.exe')
           $test = Get-ChildItem `
-            'rust/target/debug/deps/nekodrop_airdrop-*.exe' |
+            -Path 'rust/target/debug' -Recurse `
+            -Filter 'nekodrop_airdrop-*.exe' |
             Sort-Object LastWriteTime -Descending |
             Select-Object -First 1
           if (-not $test) {
