@@ -164,6 +164,10 @@ impl crate::windows::Pending {
         })
     }
 
+    pub fn enrollment_fingerprint(&self) -> String {
+        self.public_key().fingerprint().to_string()
+    }
+
     pub fn enrollment_response(
         &self,
         invitation: &[u8],

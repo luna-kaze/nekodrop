@@ -22,6 +22,9 @@ pub(super) struct Panel {
     contact: Option<Entity<input::Edit>>,
     saved: bool,
     imported: bool,
+    #[cfg(windows)]
+    join: join::Flow,
+    primary: bool,
     candidate: Option<Arc<Revocation>>,
     exported: bool,
     revision: u64,
@@ -54,16 +57,27 @@ fn check_target(local: &profile::Profile, target: &profile::Profile) -> io::Resu
 #[::core::prelude::v1::test]
 fn revocation_requires_a_distinct_device_under_the_active_primary() {
     let make = |account: u8, device: u8| profile::Profile {
-        primary_fp: [account; 32], device_fp: [device; 32], spki: vec![device],
-        state: State::Active { until: u32::MAX }, created: 1,
-        account: String::new(), device: String::new(),
+        primary_fp: [account; 32],
+        device_fp: [device; 32],
+        spki: vec![device],
+        state: State::Active { until: u32::MAX },
+        created: 1,
+        account: String::new(),
+        device: String::new(),
     };
     let mut local = make(1, 2);
     let mut remote = make(1, 3);
     assert!(check_target(&local, &remote).is_ok());
     assert!(check_target(&local, &local).is_err());
     assert!(check_target(&local, &make(4, 3)).is_err());
-    assert!(check_target(&local, &profile::Profile { spki: local.spki.clone(), ..make(1, 5) }).is_err());
+    assert!(check_target(
+        &local,
+        &profile::Profile {
+            spki: local.spki.clone(),
+            ..make(1, 5)
+        }
+    )
+    .is_err());
     remote.state = State::Revoked;
     assert!(check_target(&local, &remote).is_err());
     local.state = State::Expired;
@@ -71,13 +85,19 @@ fn revocation_requires_a_distinct_device_under_the_active_primary() {
 }
 
 #[cfg(windows)]
-fn sign_revocation(provider: &OpenPgpProvider, candidate: &Revocation) -> io::Result<Vec<u8>> {
+mod join;
+
+#[cfg(windows)]
+fn unlock_admin(
+    provider: &OpenPgpProvider,
+) -> io::Result<(
+    nekodrop_openpgp_account::admin::AdminVault,
+    nekodrop_openpgp_account::admin::AdminKey,
+)> {
     use base64::{engine::general_purpose::STANDARD, Engine};
     use nekodrop_openpgp_account::admin::{AdminKey, AdminVault};
     use zeroize::Zeroizing;
     let invalid = || io::Error::from(io::ErrorKind::InvalidData);
-    let local = provider.read_public()?.ok_or_else(invalid)?;
-    check_target(&local, &candidate.target)?;
     let mut sealed = String::new();
     fs::File::open(provider.0.join("admin.dpapi"))?
         .take(8193)
@@ -101,6 +121,15 @@ fn sign_revocation(provider: &OpenPgpProvider, candidate: &Revocation) -> io::Re
         .take(65537)
         .read_to_end(&mut bytes)?;
     let vault = AdminVault::from_encrypted(bytes).map_err(|_| invalid())?;
+    Ok((vault, admin))
+}
+
+#[cfg(windows)]
+fn sign_revocation(provider: &OpenPgpProvider, candidate: &Revocation) -> io::Result<Vec<u8>> {
+    let invalid = || io::Error::from(io::ErrorKind::InvalidData);
+    let local = provider.read_public()?.ok_or_else(invalid)?;
+    check_target(&local, &candidate.target)?;
+    let (vault, admin) = unlock_admin(provider)?;
     profile::revoke(
         &candidate.bytes,
         &local.primary_fp,
@@ -281,18 +310,29 @@ impl Ui {
         {
             panel.code = None;
             panel.restore = None;
+            #[cfg(windows)]
+            {
+                panel.join = join::Flow::default();
+            }
             panel.failed = false;
             return;
         }
         let read = cx.background_executor().spawn(async {
             OpenPgpProvider::enabled()
-                .map(|p| Arc::new(p.status()))
+                .map(|p| {
+                    (
+                        Arc::new(p.status()),
+                        p.0.join("admin.pgp").is_file() && p.0.join("admin.dpapi").is_file(),
+                    )
+                })
                 .map_err(|_| ())
         });
         cx.spawn(async move |weak, cx| {
-            let status = read.await;
+            let result = read.await;
             let _ = weak.update(cx, |ui, cx| {
                 if ui.prefs.pgp.revision == revision {
+                    ui.prefs.pgp.primary = matches!(&result, Ok((_, true)));
+                    let status = result.map(|(status, _)| status);
                     if !matches!(&status, Ok(s) if s.source == "pgp.absent") {
                         ui.prefs.pgp.code = None;
                         ui.prefs.pgp.restore = None;
@@ -535,6 +575,14 @@ impl Ui {
                 return;
             }
         };
+        #[cfg(windows)]
+        if panel.candidate.is_none()
+            && panel.code.is_none()
+            && panel.restore.is_none()
+            && self.join_rows(group, status, cx)
+        {
+            return;
+        }
         if status.source != "pgp.absent" {
             let mut detail = status.display_account.clone();
             if let Some(until) = status.expires_epoch {
@@ -667,20 +715,22 @@ impl Ui {
                             });
                         },
                     ));
-                    group.child(click(
-                        button(392., y - 15., 130., 30., L::t("pgp.reviewDevice"), false),
-                        1880,
-                        cx,
-                        |_, w, cx| {
-                            pick_path(
-                                w,
-                                cx,
-                                rfd::AsyncFileDialog::new().add_filter("OpenPGP", &["pgp"]),
-                                false,
-                                |ui, path, cx| ui.device_file(path, true, cx),
-                            );
-                        },
-                    ));
+                    if panel.primary {
+                        group.child(click(
+                            button(392., y - 15., 130., 30., L::t("pgp.reviewDevice"), false),
+                            1880,
+                            cx,
+                            |_, w, cx| {
+                                pick_path(
+                                    w,
+                                    cx,
+                                    rfd::AsyncFileDialog::new().add_filter("OpenPGP", &["pgp"]),
+                                    false,
+                                    |ui, path, cx| ui.device_file(path, true, cx),
+                                );
+                            },
+                        ));
+                    }
                 }
                 if panel.exported {
                     group.row(cx, L::t("pgp.exported"), String::new(), 0., true);
