@@ -126,14 +126,26 @@ fn create_for(id: &KeyId, profile: Profile) -> io::Result<CngSigningKey> {
         // The PCP default is non-exportable; verify the resulting policy below.
         set_dword(handle, NCRYPT_KEY_USAGE_PROPERTY, NCRYPT_ALLOW_SIGNING_FLAG)?;
         check(unsafe { NCryptFinalizeKey(handle, NCRYPT_SILENT_FLAG) })?;
+        if matches!(profile, Profile::OpenPgp) {
+            // PCP can report zero Length on the just-finalized ECC handle.
+            // Validate the persisted key without relaxing the P-256 requirement.
+            let persisted = open_key(&provider, id, profile)?;
+            return validate_signing_key(NCryptKey::new_owned(persisted), profile).map(Some);
+        }
         validate_signing_key(NCryptKey::new_borrowed(handle), profile)?;
-        Ok(())
+        Ok(None)
     })();
-    if let Err(error) = ready {
-        let _ = delete_handle(handle);
-        return Err(error);
+    match ready {
+        Err(error) => {
+            let _ = delete_handle(handle);
+            Err(error)
+        }
+        Ok(Some(signer)) => {
+            drop(NCryptKey::new_owned(handle));
+            Ok(signer)
+        }
+        Ok(None) => validate_signing_key(NCryptKey::new_owned(handle), profile),
     }
-    validate_signing_key(NCryptKey::new_owned(handle), profile)
 }
 
 pub fn open(id: &KeyId) -> io::Result<CngSigningKey> {

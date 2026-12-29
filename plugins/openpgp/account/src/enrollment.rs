@@ -211,6 +211,34 @@ mod tests {
         ecdsa::{signature::Signer, SigningKey},
         pkcs8::EncodePublicKey,
     };
+    #[cfg(windows)]
+    #[test]
+    #[ignore = "creates and removes two isolated user TPM keys"]
+    fn tpm_enrollment_round_trip() {
+        use crate::windows::Pending;
+        use nekodrop_appleid_tpm::signing::openpgp;
+        let admin = AdminKey::generate();
+        let (account, vault) = crate::admin::create_primary(&crate::RecoveryCode::generate(), &admin).unwrap();
+        let primary = Pending::begin().unwrap();
+        let local = profile::bind_local(&account, &vault, &admin, &primary).unwrap();
+        let owner = profile::inspect(&local).unwrap().primary_fp;
+        let invite = Invitation::new(owner);
+        let joining = Pending::begin().unwrap();
+        let fp = joining.enrollment_fingerprint();
+        let response = joining.enrollment_response(&invite.encode(), &owner).unwrap();
+        let reviewed = invite.verify(&response).unwrap();
+        assert_eq!(reviewed.device(), fp);
+        let root = std::env::temp_dir().join(format!("oti-hardware-{}", rand::random::<u64>()));
+        let cert = reviewed.approve(&local, &fp, &vault, &admin, &root).unwrap();
+        let reference = joining.finish_enrollment(&owner, &cert, &root, |_| Ok(())).unwrap();
+        let signer = profile::open_device(&cert, reference.id.as_str().as_bytes(), reference.created.as_secs());
+        let reopened = signer.is_ok();
+        drop(signer);
+        openpgp::delete(&reference.id).unwrap();
+        assert!(reopened);
+        assert!(openpgp::open(&reference.id).is_err());
+    }
+
     #[test]
     fn enrollment_requires_fresh_challenge_and_exact_key() {
         let key = SigningKey::from_slice(&[7; 32]).unwrap();
