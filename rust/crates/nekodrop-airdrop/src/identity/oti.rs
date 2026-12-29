@@ -23,6 +23,7 @@ pub(crate) struct Context {
     pub server: Arc<ServerConfig>,
     frame: Vec<u8>,
     primary: sdk::Fingerprint,
+    device: [u8; 32],
     until: u64,
 }
 static LOCAL: OnceLock<Context> = OnceLock::new();
@@ -33,7 +34,10 @@ fn now() -> u64 {
     UnixTime::now().as_secs()
 }
 pub(crate) fn local() -> Option<&'static Context> {
-    LOCAL.get().filter(|c| now() < c.until)
+    LOCAL.get().filter(|c| {
+        let sdk::Fingerprint::V6(owner) = c.primary else { return false };
+        now() < c.until && !profile::locally_revoked(&c.root, &owner, &c.device)
+    })
 }
 pub(crate) fn is_client(tls: &ClientConfig) -> bool {
     tls.alpn_protocols.iter().any(|p| p == sdk::ALPN)
@@ -150,6 +154,7 @@ impl Context {
             frame,
             root,
             primary: sdk::Fingerprint::V6(p.primary_fp),
+            device: p.device_fp,
             until: u64::from(until).min((start.unix_timestamp() + 86400) as u64),
         })
     }
@@ -254,7 +259,7 @@ pub(crate) struct Peer {
 }
 impl Peer {
     pub fn current(self) -> bool {
-        now() < self.until && local().is_some()
+        now() < self.until && local().is_some_and(|ctx| !profile::locally_revoked(&ctx.root, &self.account, &self.device))
     }
 }
 // Only returned after SDK validation, TLS binding and the remote Ready byte.
@@ -341,6 +346,7 @@ async fn exchange(
         let binding = Binding(OnceLock::new());
         let (relationship, decision) = sdk::evaluate(&session, &binding, &frame, now(), &policy)?;
         let peer = binding.0.into_inner().ok_or(sdk::Error::Binding)?;
+        if !peer.current() { return Err(sdk::Error::Binding); }
         if inbound && !super::allowed(None) && relationship != sdk::Relationship::SameAccount {
             let sdk::Fingerprint::V6(owner) = ctx.primary else {
                 return Err(sdk::Error::Binding);

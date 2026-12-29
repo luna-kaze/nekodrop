@@ -3,9 +3,9 @@
 use super::*;
 use nekodrop_core::{
     identity_provider::{AccountProvider, AccountStatus, Namespace},
-    modules::{load_enabled_modules, Modules},
+    modules::{Modules, load_enabled_modules},
 };
-use nekodrop_openpgp_account::{history::State, profile, RecoveryCode};
+use nekodrop_openpgp_account::{RecoveryCode, history::State, profile};
 use std::{
     fs,
     io::{self, Read, Write},
@@ -21,6 +21,7 @@ pub(super) struct Panel {
     failed: bool,
     contact: Option<Entity<input::Edit>>,
     saved: bool,
+    imported: bool,
     revision: u64,
 }
 
@@ -45,9 +46,11 @@ impl OpenPgpProvider {
         fs::File::open(self.0.join("public.pgp"))?
             .take(65537)
             .read_to_end(&mut cert)?;
-        profile::inspect(&cert)
-            .map(Some)
-            .map_err(|_| io::ErrorKind::InvalidData.into())
+        let mut p = profile::inspect(&cert).map_err(|_| io::ErrorKind::InvalidData)?;
+        if profile::locally_revoked(&self.0, &p.primary_fp, &p.device_fp) {
+            p.state = State::Revoked;
+        }
+        Ok(Some(p))
     }
 }
 
@@ -92,10 +95,10 @@ fn save_backup(folder: &Path, data: &[u8]) -> io::Result<()> {
 
 #[cfg(windows)]
 fn provision(path: &Path, code: &RecoveryCode, expected: Option<&str>) -> io::Result<()> {
-    use base64::{engine::general_purpose::STANDARD, Engine};
+    use base64::{Engine, engine::general_purpose::STANDARD};
     use nekodrop_core::identity::lock_to_current_user;
     use nekodrop_openpgp_account::{
-        admin::{create_primary, AdminKey},
+        admin::{AdminKey, create_primary},
         windows::Pending,
     };
     use zeroize::Zeroizing;
@@ -176,6 +179,7 @@ impl Ui {
         panel.current = None;
         panel.contact = None;
         panel.saved = false;
+        panel.imported = false;
         if !self
             .options
             .get(preferences::OPENPGP_OPTION)
@@ -272,6 +276,32 @@ impl Ui {
             });
         })
         .detach();
+    }
+
+    fn import_revocation(&mut self, path: &Path, cx: &mut Context<Self>) {
+        if self.demo || self.prefs.busy { return; }
+        let path = path.to_owned();
+        let revision = self.prefs.pgp.revision;
+        self.prefs.busy = true;
+        cx.notify();
+        let job = cx.background_executor().spawn(async move {
+            let provider = OpenPgpProvider::enabled()?;
+            let mut bytes = Vec::new();
+            fs::File::open(path)?.take(65537).read_to_end(&mut bytes)?;
+            profile::import_revocation(&provider.0, &bytes).map(|_| ())
+        });
+        cx.spawn(async move |weak, cx| {
+            let ok = job.await.is_ok();
+            let _ = weak.update(cx, |ui, cx| {
+                ui.prefs.busy = false;
+                if ui.prefs.pgp.revision == revision {
+                    ui.prefs.pgp.failed = !ok;
+                    if ok { ui.refresh_pgp(cx); }
+                    ui.prefs.pgp.imported = ok;
+                }
+                cx.notify();
+            });
+        }).detach();
     }
 
     fn set_contact(&mut self, trust: bool, cx: &mut Context<Self>) {
@@ -379,6 +409,11 @@ impl Ui {
                     cx,
                     |ui, _, cx| ui.set_contact(true, cx),
                 ));
+                let y = group.row(cx, L::t("pgp.revocations"), L::t("pgp.revocationHint"), 140., true);
+                group.child(click(button(382., y-15., 140., 30., L::t("pgp.importRevocation"), false), 1878, cx, |_, w, cx| {
+                    pick_path(w, cx, rfd::AsyncFileDialog::new().add_filter("OpenPGP", &["pgp"]), false, |ui, path, cx| ui.import_revocation(path, cx));
+                }));
+                if panel.imported { group.row(cx, L::t("pgp.revocationSaved"), String::new(), 0., true); }
             }
             return;
         }

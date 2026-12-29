@@ -149,6 +149,78 @@ fn bind(
     Ok(bytes)
 }
 
+/// Revoke the exact previously enrolled device approved by the administrator.
+/// The portable output contains public material only.
+pub fn revoke(
+    bytes: &[u8],
+    owner: &[u8; 32],
+    approved: &[u8; 32],
+    vault: &AdminVault,
+    admin: &AdminKey,
+) -> Result<Vec<u8>, Error> {
+    let p = inspect(bytes)?;
+    if p.primary_fp != *owner
+        || p.device_fp != *approved
+        || !matches!(p.state, State::Active { .. } | State::Expired)
+    {
+        return Err(Error::InvalidMaterial);
+    }
+    let mut cert = SignedPublicKey::from_bytes(bytes).map_err(|_| Error::InvalidMaterial)?;
+    let device = &mut cert.public_subkeys[0];
+    let sig = sign_update(
+        vault,
+        &p.account,
+        admin,
+        &device.key,
+        &p.device,
+        Change::Revoke,
+    )?;
+    device.signatures.push(sig);
+    let update = cert.to_bytes().map_err(|_| Error::Encoding)?;
+    if inspect(&update)?.state != State::Revoked {
+        return Err(Error::InvalidMaterial);
+    }
+    Ok(update)
+}
+
+fn revoked_path(
+    root: &std::path::Path,
+    account: &[u8; 32],
+    device: &[u8; 32],
+) -> std::path::PathBuf {
+    root.join("revoked-v1")
+        .join(hex::encode(account))
+        .join(hex::encode(device))
+}
+
+/// Absence is not evidence of freshness. Read errors must not grant access.
+pub fn locally_revoked(root: &std::path::Path, account: &[u8; 32], device: &[u8; 32]) -> bool {
+    revoked_path(root, account, device)
+        .try_exists()
+        .unwrap_or(true)
+}
+
+/// Merge a signed offline update monotonically. An older active certificate
+/// cannot undo a stored revocation, even when presented on a new TLS session.
+pub fn import_revocation(root: &std::path::Path, bytes: &[u8]) -> std::io::Result<Profile> {
+    use std::io::{ErrorKind, Write};
+    let p = inspect(bytes).map_err(|_| ErrorKind::InvalidData)?;
+    if p.state != State::Revoked {
+        return Err(ErrorKind::InvalidData.into());
+    }
+    let path = revoked_path(root, &p.primary_fp, &p.device_fp);
+    std::fs::create_dir_all(path.parent().unwrap())?;
+    match std::fs::File::create_new(&path) {
+        Ok(mut file) => {
+            file.write_all(bytes)?;
+            file.sync_all()?;
+        }
+        Err(e) if e.kind() == ErrorKind::AlreadyExists => {}
+        Err(e) => return Err(e),
+    }
+    Ok(p)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -177,6 +249,20 @@ mod tests {
         let device = other.secret_subkeys[0].signed_public_key().key;
         assert!(inspect(&account.certificate).is_err());
         let mut bytes = bind(&account, &vault, &admin, &device).unwrap();
+        let p = inspect(&bytes).unwrap();
+        assert!(revoke(&bytes, &p.primary_fp, &[0; 32], &vault, &admin).is_err());
+        let update = revoke(&bytes, &p.primary_fp, &p.device_fp, &vault, &admin).unwrap();
+        let dir = std::env::temp_dir().join(format!("oti-revocation-{}", rand::random::<u64>()));
+        let mut damaged = update.clone();
+        *damaged.last_mut().unwrap() ^= 1;
+        assert!(import_revocation(&dir, &damaged).is_err());
+        assert!(!locally_revoked(&dir, &p.primary_fp, &p.device_fp));
+        import_revocation(&dir, &update).unwrap();
+        import_revocation(&dir, &update).unwrap();
+        assert!(import_revocation(&dir, &bytes).is_err());
+        assert!(locally_revoked(&dir, &p.primary_fp, &p.device_fp));
+        assert!(!locally_revoked(&dir, &p.primary_fp, &[1; 32]));
+        std::fs::remove_dir_all(dir).unwrap();
         drop((vault, admin));
         assert_eq!(inspect(&bytes).unwrap().account, account.fingerprint);
         bytes.push(0);
