@@ -156,11 +156,9 @@ pub fn is_multi_call_engine(binary: &Path) -> bool {
 /// Checks the installed binary, then release and debug builds relative to
 /// the repository root or the five-level client output directory in Engine.cs.
 pub fn find_engine_binary(app_root: &Path) -> Option<PathBuf> {
-    // Component-test launcher: never fall back to the installed worker in
-    // this mode, or a missing test worker could give a false pass.
-    if std::env::var_os("NEKODROP_AIRDROP_COMPONENT_TEST").as_deref()
-        == Some(std::ffi::OsStr::new("1"))
-    {
+    // This build replaces the desktop, not the shared service. Never fall
+    // back to the installed worker if the test worker is missing.
+    if option_env!("NEKODROP_AIRDROP_COMPONENT_TEST") == Some("1") {
         let worker = app_root.join("nekodrop-airdrop-test.exe");
         return worker.is_file().then_some(worker);
     }
@@ -878,13 +876,17 @@ mod tests {
         opts.receive = "contacts".into();
         opts.apple_id_on = false;
         let signed_out = build_launch_spec(binary.clone(), &opts);
-        assert!(signed_out.env.contains(&("NEKODROP_RECEIVE".into(), "contacts".into())));
+        assert!(signed_out
+            .env
+            .contains(&("NEKODROP_RECEIVE".into(), "contacts".into())));
         assert!(!signed_out.env.iter().any(|(k, _)| k == "NEKODROP_IDENTITY"));
         opts.apple_id_on = true;
         for dir in [opts.identity_dir.clone(), None] {
             opts.identity_dir = dir;
             let spec = build_launch_spec(binary.clone(), &opts);
-            assert!(spec.env.contains(&("NEKODROP_RECEIVE".into(), "contacts".into())));
+            assert!(spec
+                .env
+                .contains(&("NEKODROP_RECEIVE".into(), "contacts".into())));
             assert!(!spec.env.iter().any(|(k, _)| k == "NEKODROP_IDENTITY"));
         }
     }
