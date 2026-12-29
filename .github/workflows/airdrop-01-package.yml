@@ -1,0 +1,98 @@
+name: airdrop-01-package
+on:
+  push:
+    branches: [ci/airdrop-01-package]
+permissions:
+  contents: read
+jobs:
+  package:
+    if: github.repository == 'luna-kaze/nekodrop'
+    runs-on: windows-2025
+    env:
+      CARGO_INCREMENTAL: '0'
+      CARGO_PROFILE_DEV_DEBUG: '0'
+      CARGO_PROFILE_RELEASE_DEBUG: '0'
+      CARGO_PROFILE_RELEASE_CODEGEN_UNITS: '16'
+      CARGO_PROFILE_RELEASE_LTO: 'false'
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: '3.12'
+      - name: Install Rust stable
+        run: |
+          rustup toolchain install stable --profile minimal `
+            --target x86_64-pc-windows-msvc,i686-pc-windows-msvc
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          rustup default stable
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
+        with:
+          workspaces: rust
+          shared-key: identity-package
+          cache-bin: 'false'
+      - name: Build and test AirDrop and the native desktop
+        run: |
+          $manifest = 'rust/Cargo.toml'
+          cargo test --manifest-path $manifest --locked `
+            -p nekodrop-airdrop -p nekodrop-core -p nekodrop-gpui
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo build --manifest-path $manifest --release --locked `
+            -p nekodrop-gpui -p nekodrop-airdrop
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & ./rust/target/release/nekodrop-airdrop.exe --selftest
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Build the existing Apple sign-in helpers
+        run: |
+          ./scripts/fetch-deps.ps1 -WirDropOnly
+          ./scripts/build-appleid.ps1 -Stage (Join-Path $PWD 'airdrop-01')
+      - name: Assemble the portable test artifact
+        run: |
+          $pkg = Join-Path $PWD 'airdrop-01'
+          foreach ($exe in @('nekodrop-gpui.exe', 'nekodrop-airdrop.exe')) {
+            Copy-Item -LiteralPath "rust/target/release/$exe" -Destination $pkg
+          }
+          $profile = Join-Path $pkg 'profile/nekodrop'
+          New-Item -ItemType Directory -Path $profile -Force | Out-Null
+          $settings = @{
+            Ask = $true; AutoAcceptMode = 'off'; CheckUpdates = $false
+            Receive = 'everyone'
+          }
+          $settings | ConvertTo-Json | Set-Content -Encoding ascii `
+            -LiteralPath (Join-Path $profile 'settings.json')
+          $launcher = Join-Path $pkg 'launch-desktop.cmd'
+          @(
+            '@echo off',
+            'setlocal',
+            'set "LOCALAPPDATA=%~dp0profile"',
+            'start "" /D "%~dp0." "%~dp0nekodrop-gpui.exe" --settings'
+          ) | Set-Content -LiteralPath $launcher -Encoding ascii
+          @(
+            'AirDrop peer verification only (identity/01-airdrop).',
+            'No OpenPGP or OTI. Exit the installed desktop and tray first.',
+            'Leave the installed service running. Run launch-desktop.cmd.',
+            'Sign in within the test profile with a test account if possible.',
+            'Do not install anything or change Windows Firewall.',
+            'Choose a separate receive folder. Test with an Apple device:',
+            '1. Send and receive in Everyone mode with manual approval.',
+            '2. Try Contacts Only with a verified contact and a non-contact.',
+            '3. Sign out and confirm policy does not widen to Everyone.',
+            'Do not share raw Apple records, certificates or credentials.',
+            ('CI commit: ' + $env:GITHUB_SHA)
+          ) | Set-Content -LiteralPath (Join-Path $pkg 'README.txt') `
+            -Encoding ascii
+          $zip = 'airdrop-01-windows-x64.zip'
+          Compress-Archive -Path (Join-Path $pkg '*') -DestinationPath $zip
+          (Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash |
+            Set-Content -LiteralPath 'airdrop-01-windows-x64.sha256' `
+              -Encoding ascii
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: airdrop-01-windows-x64
+          path: |
+            airdrop-01-windows-x64.zip
+            airdrop-01-windows-x64.sha256
+          retention-days: 14
+          if-no-files-found: error
