@@ -1,0 +1,74 @@
+name: airdrop-01-components
+on:
+  push:
+    branches: [ci/airdrop-01-components-385]
+permissions:
+  contents: read
+jobs:
+  components:
+    if: github.repository == 'luna-kaze/nekodrop'
+    runs-on: windows-2025
+    env:
+      CARGO_INCREMENTAL: '0'
+      CARGO_PROFILE_RELEASE_DEBUG: '0'
+      CARGO_PROFILE_RELEASE_CODEGEN_UNITS: '16'
+      CARGO_PROFILE_RELEASE_LTO: 'false'
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+        with:
+          persist-credentials: false
+      - name: Install Rust stable
+        run: |
+          rustup toolchain install stable --profile minimal
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          rustup default stable
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
+        with:
+          workspaces: rust
+          shared-key: identity-package
+          cache-bin: 'false'
+      - name: Compile only GPUI and the AirDrop worker
+        run: |
+          cargo build --manifest-path rust/Cargo.toml --release --locked `
+            -p nekodrop-gpui -p nekodrop-airdrop
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & ./rust/target/release/nekodrop-airdrop.exe --selftest
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Package only the test components
+        run: |
+          $dir = 'airdrop-01-components'
+          New-Item -ItemType Directory -Path $dir | Out-Null
+          $ui = Join-Path $dir 'nekodrop-airdrop-test-ui.exe'
+          $worker = Join-Path $dir 'nekodrop-airdrop-test.exe'
+          Copy-Item -LiteralPath 'rust/target/release/nekodrop-gpui.exe' $ui
+          Copy-Item -LiteralPath 'rust/target/release/nekodrop-airdrop.exe' `
+            $worker
+          $launcher = Join-Path $dir 'launch-airdrop-component-test.cmd'
+          @(
+            '@echo off',
+            'setlocal',
+            'set "NEKODROP_AIRDROP_COMPONENT_TEST=1"',
+            'start "" /D "%~dp0." "%~dp0nekodrop-airdrop-test-ui.exe"'
+          ) | Set-Content -LiteralPath $launcher -Encoding ascii
+          @(
+            'AirDrop phase 1 components based on nekodrop 3.8.5 Preview.',
+            'Exit the installed desktop/tray first. Keep the service running.',
+            'Place both test EXEs and the launcher next to nekodrop.exe.',
+            'Run the launcher, not the test UI executable directly.',
+            'Uses installed settings and Apple helpers. Back up settings.'
+            'Do not replace the service or adjust the firewall for this test.',
+            'To roll back, exit the test desktop and open the installed one.',
+            ('CI commit: ' + $env:GITHUB_SHA)
+          ) | Set-Content -LiteralPath (Join-Path $dir 'README.txt') `
+            -Encoding ascii
+          Get-FileHash -LiteralPath $ui,$worker -Algorithm SHA256 |
+            ForEach-Object { $_.Hash + '  ' + (Split-Path $_.Path -Leaf) } |
+            Set-Content -LiteralPath (Join-Path $dir 'SHA256SUMS.txt') `
+              -Encoding ascii
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: airdrop-01-components-3.8.5-x64
+          path: airdrop-01-components/
+          retention-days: 14
+          if-no-files-found: error

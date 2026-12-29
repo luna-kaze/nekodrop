@@ -60,7 +60,7 @@ impl Ui {
     pub(super) fn receive_section(&self, mut menu: Div, cx: &mut Context<Self>) -> (Div, f32) {
         let enabled = self.options.get(10) == Some(&true);
         let signed = self.state.apple_present;
-        let mode = if self.options.first() == Some(&false) {
+        let mode = if self.options.first() == Some(&false) || (self.contacts && !(enabled && signed)) {
             0
         } else if enabled && signed && self.contacts {
             1

@@ -185,9 +185,6 @@ impl Ui {
                 patch["AppleIdUserAgent"] = json!(agent)
             }
         }
-        if !self.options.get(10).copied().unwrap_or(false) && self.state.contacts {
-            patch["Receive"] = json!("everyone");
-        }
         let mut commands=match self.prefs.hardware.commands(&self.state.wifi){
             Ok(v)=>v,
             Err(e)=>{self.prefs.message=e;return}

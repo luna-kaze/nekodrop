@@ -588,10 +588,11 @@ async fn serve_tls(
                         break;
                     }
                 };
+                let certs = conn.io.get_ref().1.peer_certificates().unwrap_or_default().to_vec();
                 let checked = tokio::task::spawn_blocking(move || {
                     let dict = plist::from_bytes::<PlistValue>(&body).ok()
                         .and_then(|v| v.into_dictionary()).unwrap_or_default();
-                    let result = identity::snapshot(dict.get("SenderRecordData").and_then(|v| v.as_data()));
+                    let result = identity::snapshot(dict.get("SenderRecordData").and_then(|v| v.as_data()), &certs);
                     (dict, result)
                 }).await;
                 let Ok((dict, Some(snapshot))) = checked else {
@@ -599,7 +600,7 @@ async fn serve_tls(
                     break;
                 };
                 if path == "/Discover" {
-                    let sc = if snapshot.contact { 200 } else { 100 };
+                    let sc = if snapshot.relationship.known() { 200 } else { 100 };
                     let reply = identity_plist(&settings, Some(sc), snapshot.record);
                     if answer(&mut conn, &reply, false).await.is_err() {
                         break;
@@ -747,7 +748,7 @@ async fn handle_ask<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin>(
             kind: "public.plain-text".into(),
         });
     }
-    let contact = snapshot.contact;
+    let relationship = snapshot.relationship;
     let tid = match ask.get("TransferID") {
         Some(PlistValue::Dictionary(d)) => d.get("id").and_then(|v| v.as_string()).map(str::to_string),
         Some(PlistValue::String(s)) => Some(s.clone()),
@@ -777,13 +778,13 @@ async fn handle_ask<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin>(
         }
     }
     let waits = settings.lock().unwrap_or_else(|e| e.into_inner()).ask;
-    let (acc, rx_opt) = incoming.open(
+    let (acc, rx_opt) = incoming.open_with_identity(
         sender_val,
         model_val,
         &files,
         &urls,
         waits,
-        contact,
+        relationship,
         icon,
         Some(peer_ip.to_string()),
     );
@@ -992,6 +993,12 @@ async fn handle_upload<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin>(
     let zipped = ctype == zip::CONTENT_TYPE;
     if !zipped && ctype != "application/x-dvzip" && ctype != "application/x-cpio" {
         let _ = reject(conn, "/Upload", 415, &format!("unsupported Content-Type {ctype:?}")).await;
+        return false;
+    }
+    // The engine can accept an unsolicited upload when prompting is off.
+    // Contacts Only still requires an authorized Ask on this TLS stream.
+    if accepted_slot.is_none() && !identity::allowed(None) {
+        let _ = reject(conn, "/Upload", 401, "an authorized Ask is required").await;
         return false;
     }
     let tid = names::safe_name(head.header("TransferID").unwrap_or(""), "upload");

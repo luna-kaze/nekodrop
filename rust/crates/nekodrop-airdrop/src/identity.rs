@@ -16,6 +16,10 @@ use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
 
+#[cfg(windows)]
+mod apple_trust;
+pub(crate) mod peer;
+
 const CERTIFICATE: &str = "certificate.self-signed.pem";
 const KEY: &str = "key.self-signed.pem";
 
@@ -392,28 +396,10 @@ impl AppleId {
             .collect()
     }
 
-    /// Whether a sender's record belongs to the owner or a contact.
-    pub fn is_contact(&self, sender_record: Option<&[u8]>) -> bool {
-        self.contact_with(self.record().as_deref(), sender_record)
-    }
-
-    fn contact_with(&self, own_record: Option<&[u8]>, sender_record: Option<&[u8]>) -> bool {
-        let Some(sr) = sender_record.filter(|r| !r.is_empty()) else {
-            return false;
-        };
-        if let (Some(own), Some(theirs)) =
-            (own_record.and_then(alt_dsid), alt_dsid(sr))
-        {
-            if own == theirs {
-                return true;
-            }
-        }
-        let (emails, phones) = record_hashes(sr);
-        let known = self.contacts();
-        emails
-            .iter()
-            .chain(phones.iter())
-            .any(|h| known.contains(h))
+    /// A detached record alone never proves ownership on this TLS connection.
+    /// Retain the public API for callers that only have discovery data.
+    pub fn is_contact(&self, _sender_record: Option<&[u8]>) -> bool {
+        false
     }
 
     /// The beacon's four two-byte prefixes as 16 hex digits.
@@ -511,23 +497,30 @@ pub fn alt_dsid(blob: &[u8]) -> Option<String> {
 #[derive(Default)]
 pub(crate) struct Snapshot {
     pub(crate) record: Option<Vec<u8>>,
-    pub(crate) contact: bool,
+    pub(crate) relationship: peer::Relationship,
 }
 
-pub(crate) fn snapshot(sender: Option<&[u8]>) -> Option<Snapshot> {
-    let Some(id) = apple() else { return Some(Snapshot::default()) };
-    let record = id.record();
-    let contact = id.contact_with(record.as_deref(), sender);
-    (contact || !id.contacts_only).then_some(Snapshot { record, contact })
+pub(crate) fn snapshot(sender: Option<&[u8]>, certs: &[CertificateDer<'_>]) -> Option<Snapshot> {
+    let record = record();
+    let relationship = peer::classify(certs, sender, record.as_deref());
+    (relationship.known() || allowed(None)).then_some(Snapshot { record, relationship })
 }
 
-/// Whether the receiver answers this sender: always for Everyone; for
-/// Contacts Only, the owner's devices and contacts.
-pub fn allowed(sender_record: Option<&[u8]>) -> bool {
-    match apple() {
-        Some(a) if a.contacts_only => a.is_contact(sender_record),
-        _ => true,
-    }
+/// Missing credentials must not silently change Contacts Only to Everyone.
+/// This path has no authenticated client certificate, even for a valid CMS.
+pub fn allowed(_sender_record: Option<&[u8]>) -> bool {
+    std::env::var("NEKODROP_RECEIVE").as_deref() != Ok("contacts")
+}
+
+#[test]
+fn detached_record_does_not_authenticate_a_peer() {
+    let id = AppleId {
+        dir: PathBuf::new(),
+        tpm: false,
+        contacts_only: true,
+    };
+    assert!(!id.is_contact(None));
+    assert!(!id.is_contact(Some(b"<key>altDsID</key><string>owner</string>")));
 }
 
 pub fn is_contact(sender_record: Option<&[u8]>) -> bool {
@@ -634,8 +627,12 @@ pub fn server_config(keys_dir: &Path) -> Result<Arc<ServerConfig>, IdentityError
     }
     let builder = ServerConfig::builder_with_provider(provider())
         .with_safe_default_protocol_versions()
-        .map_err(|e| IdentityError(e.to_string()))?
-        .with_no_client_auth();
+        .map_err(|e| IdentityError(e.to_string()))?;
+    let builder = if apple().is_some() {
+        builder.with_client_cert_verifier(Arc::new(peer::RequestProof))
+    } else {
+        builder.with_no_client_auth()
+    };
     if let Some(apple) = apple().filter(|a| a.tpm) {
         let resolver = rustls::sign::SingleCertAndKey::from(apple.tpm_certified_key()?);
         return Ok(Arc::new(tune_server(
@@ -658,6 +655,7 @@ pub fn server_config(keys_dir: &Path) -> Result<Arc<ServerConfig>, IdentityError
 fn tune_server(mut c: ServerConfig) -> ServerConfig {
     c.max_fragment_size = None;
     c.send_tls13_tickets = 0;
+    c.session_storage = Arc::new(rustls::server::NoServerSessionStorage {});
     c
 }
 

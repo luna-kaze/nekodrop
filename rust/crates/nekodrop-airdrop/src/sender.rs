@@ -428,6 +428,7 @@ pub(crate) struct Route {
 }
 
 pub struct ReceiverIdentity {
+    pub(crate) relationship: identity::peer::Relationship,
     pub(crate) route: Route,
     pub name: String,
     pub model: Option<String>,
@@ -473,7 +474,12 @@ pub async fn receiver_identity(
     let model = ans.get("ReceiverModelName").and_then(|v| v.as_string()).map(str::to_string);
     let route = Route { discover: started.elapsed(), features: features(&ans).unwrap_or_default(),
         ..Route::default() };
-    Ok(Some(ReceiverIdentity { name: name.to_string(), model, certificate, route }))
+    let certs = conn.io.get_ref().1.peer_certificates().unwrap_or_default().to_vec();
+    let remote = ans.get("ReceiverRecordData").and_then(|v| v.as_data()).map(Vec::from);
+    let relationship = tokio::task::spawn_blocking(move || {
+        identity::peer::classify(&certs, remote.as_deref(), identity::record().as_deref())
+    }).await.unwrap_or(identity::peer::Relationship::Unknown);
+    Ok(Some(ReceiverIdentity { name: name.to_string(), model, certificate, route, relationship }))
 }
 
 pub struct SendWatch {

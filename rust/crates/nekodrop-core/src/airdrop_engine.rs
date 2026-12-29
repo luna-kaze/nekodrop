@@ -156,6 +156,14 @@ pub fn is_multi_call_engine(binary: &Path) -> bool {
 /// Checks the installed binary, then release and debug builds relative to
 /// the repository root or the five-level client output directory in Engine.cs.
 pub fn find_engine_binary(app_root: &Path) -> Option<PathBuf> {
+    // Component-test launcher: never fall back to the installed worker in
+    // this mode, or a missing test worker could give a false pass.
+    if std::env::var_os("NEKODROP_AIRDROP_COMPONENT_TEST").as_deref()
+        == Some(std::ffi::OsStr::new("1"))
+    {
+        let worker = app_root.join("nekodrop-airdrop-test.exe");
+        return worker.is_file().then_some(worker);
+    }
     let checkout = app_root.join("../../../../../rust/target");
     [
         app_root.join("nekodrop-engine.exe"),
@@ -207,6 +215,10 @@ pub fn build_launch_spec(binary: PathBuf, options: &AirdropOptions) -> AirdropLa
         "split" => env.push(("NEKODROP_MEDIA_MODE".to_string(), "split".to_string())),
         _ => {}
     }
+    // Signing out or losing a profile must not widen a saved receive policy.
+    if options.receive == "contacts" {
+        env.push(("NEKODROP_RECEIVE".into(), "contacts".into()));
+    }
     if options.apple_id_on {
         if let Some(dir) = options.identity_dir.as_deref() {
             let protected = dir.parent().is_some_and(crate::identity::is_tpm_profile);
@@ -218,14 +230,9 @@ pub fn build_launch_spec(binary: PathBuf, options: &AirdropOptions) -> AirdropLa
                     "NEKODROP_IDENTITY".to_string(),
                     dir.to_string_lossy().into_owned(),
                 ));
-                env.push((
-                    "NEKODROP_RECEIVE".to_string(),
-                    if options.receive == "contacts" {
-                        "contacts".to_string()
-                    } else {
-                        "everyone".to_string()
-                    },
-                ));
+                if options.receive != "contacts" {
+                    env.push(("NEKODROP_RECEIVE".into(), "everyone".into()));
+                }
             }
         }
     }
@@ -867,7 +874,19 @@ mod tests {
 
         opts.apple_id_on = true;
         fs::remove_file(id_dir.join("validation_record.cms")).unwrap();
-        assert_eq!(build_launch_spec(binary, &opts).env, minimal.env);
+        assert_eq!(build_launch_spec(binary.clone(), &opts).env, minimal.env);
+        opts.receive = "contacts".into();
+        opts.apple_id_on = false;
+        let signed_out = build_launch_spec(binary.clone(), &opts);
+        assert!(signed_out.env.contains(&("NEKODROP_RECEIVE".into(), "contacts".into())));
+        assert!(!signed_out.env.iter().any(|(k, _)| k == "NEKODROP_IDENTITY"));
+        opts.apple_id_on = true;
+        for dir in [opts.identity_dir.clone(), None] {
+            opts.identity_dir = dir;
+            let spec = build_launch_spec(binary.clone(), &opts);
+            assert!(spec.env.contains(&("NEKODROP_RECEIVE".into(), "contacts".into())));
+            assert!(!spec.env.iter().any(|(k, _)| k == "NEKODROP_IDENTITY"));
+        }
     }
 
     #[test]
