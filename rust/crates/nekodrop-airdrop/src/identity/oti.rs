@@ -35,7 +35,9 @@ fn now() -> u64 {
 }
 pub(crate) fn local() -> Option<&'static Context> {
     LOCAL.get().filter(|c| {
-        let sdk::Fingerprint::V6(owner) = c.primary else { return false };
+        let sdk::Fingerprint::V6(owner) = c.primary else {
+            return false;
+        };
         now() < c.until && !profile::locally_revoked(&c.root, &owner, &c.device)
     })
 }
@@ -257,9 +259,62 @@ pub(crate) struct Peer {
     device: [u8; 32],
     until: u64,
 }
+pub(crate) const REVOCATIONS: &str = "OTIRevocationsV1";
+
 impl Peer {
+    /// Only the managed same-account discovery channel carries public updates.
+    /// Recheck both endpoints after merging, before sending a reply or publishing a peer.
+    pub(crate) async fn sync(
+        self,
+        data: Option<&plist::Value>,
+        send: bool,
+    ) -> io::Result<Option<plist::Value>> {
+        let ctx = local().ok_or_else(invalid)?;
+        if ctx.primary != sdk::Fingerprint::V6(self.account) {
+            return if data.is_none() {
+                Ok(None)
+            } else {
+                Err(invalid())
+            };
+        }
+        let mut updates = Vec::new();
+        if let Some(value) = data {
+            let records = value.as_array().ok_or_else(invalid)?;
+            if records.len() > profile::SYNC_LIMIT {
+                return Err(invalid());
+            }
+            for record in records {
+                let bytes = record.as_data().ok_or_else(invalid)?;
+                if !(1..=65536).contains(&bytes.len()) {
+                    return Err(invalid());
+                }
+                updates.push(bytes.to_vec());
+            }
+        }
+        static SLOTS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(2);
+        let permit = SLOTS.try_acquire().map_err(|_| invalid())?;
+        tokio::task::spawn_blocking(move || {
+            let _permit = permit;
+            profile::merge_revocations(&ctx.root, &self.account, &updates)?;
+            if !self.current() {
+                return Err(invalid());
+            }
+            if !send {
+                return Ok(None);
+            }
+            let batch = profile::revocation_batch(&ctx.root, &self.account)?;
+            Ok((!batch.is_empty())
+                .then(|| plist::Value::Array(batch.into_iter().map(plist::Value::Data).collect())))
+        })
+        .await
+        .map_err(|_| invalid())?
+    }
+
     pub fn current(self) -> bool {
-        now() < self.until && local().is_some_and(|ctx| !profile::locally_revoked(&ctx.root, &self.account, &self.device))
+        now() < self.until
+            && local().is_some_and(|ctx| {
+                !profile::locally_revoked(&ctx.root, &self.account, &self.device)
+            })
     }
 }
 // Only returned after SDK validation, TLS binding and the remote Ready byte.
@@ -346,7 +401,9 @@ async fn exchange(
         let binding = Binding(OnceLock::new());
         let (relationship, decision) = sdk::evaluate(&session, &binding, &frame, now(), &policy)?;
         let peer = binding.0.into_inner().ok_or(sdk::Error::Binding)?;
-        if !peer.current() { return Err(sdk::Error::Binding); }
+        if !peer.current() {
+            return Err(sdk::Error::Binding);
+        }
         if inbound && !super::allowed(None) && relationship != sdk::Relationship::SameAccount {
             let sdk::Fingerprint::V6(owner) = ctx.primary else {
                 return Err(sdk::Error::Binding);

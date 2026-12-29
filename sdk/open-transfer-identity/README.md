@@ -42,6 +42,8 @@ Merge signed updates from local imports, QR-assisted exchange or optional explic
 
 ## Remaining review gates
 
+**Optional NekoDrop discovery extension (not required by OTI/1):** After both Ready bytes, mutually authenticated devices of the same v6 primary may include `OTIRevocationsV1` in the `/Discover` binary plist request and response. Its value is an array of at most eight data objects, each a binary managed device public certificate (1–65536 bytes) containing a valid primary-signed subkey revocation. Reject malformed or foreign records before applying the batch. Merge additively and recheck both endpoints. Never send this field for Apple discovery or to other accounts. Omission, partial batches and empty arrays do not imply freshness or reinstate devices. Continue to require consent.
+
 An active discovery peer can learn a stable public key in the handshake and the presentation may reveal User IDs. Do not enable background advertising or exchange with arbitrary strangers by default. Pairing and a minimal disclosure certificate profile, device enrollment, revocation distribution, real TLS/OpenPGP adapters and positive cryptographic test vectors remain open. The ALPN and service names are provisional.
 
 This in-tree code remains GPL-2.0-only. A standalone original implementation has no dependency on NekoDrop, Windows, or Apple services. A separately authorized MIT or MIT OR Apache-2.0 distribution would allow GPL-2.0-only clients to select MIT; Apache-2.0 alone is not GPL-2.0-only compatible. Check ownership and every transitive dependency before distribution. No relicensing is implied.

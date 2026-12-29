@@ -466,7 +466,11 @@ pub async fn receiver_identity(
         .ok_or_else(|| ProbeError::Unwilling("missing receiver certificate".into()))?;
     let mut conn = Conn::new(stream);
     let mut dict = plist::Dictionary::new();
-    if !identity::oti::is_client(&tls) {
+    if let Some(peer) = oti {
+        if let Some(batch) = peer.sync(None, true).await.map_err(|_| ProbeError::Unwilling("OTI revocation check failed".into()))? {
+            dict.insert(identity::oti::REVOCATIONS.into(), batch);
+        }
+    } else if !identity::oti::is_client(&tls) {
         if let Some(rec) = identity::record() {
             dict.insert("SenderRecordData".into(), PlistValue::Data(rec));
         }
@@ -486,6 +490,10 @@ pub async fn receiver_identity(
     let Ok(PlistValue::Dictionary(ans)) = plist::from_bytes::<PlistValue>(&body) else {
         return Ok(None);
     };
+    if let Some(peer) = oti {
+        peer.sync(ans.get(identity::oti::REVOCATIONS), false).await
+            .map_err(|_| ProbeError::Unwilling("OTI revocation check failed".into()))?;
+    }
     let Some(name) = ans.get("ReceiverComputerName").and_then(|v| v.as_string()).filter(|s| !s.is_empty()) else {
         return Ok(None);
     };

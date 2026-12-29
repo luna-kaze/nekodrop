@@ -680,7 +680,11 @@ async fn serve_tls(
                 };
                 if path == "/Discover" {
                     let sc = if snapshot.relationship.known() { 200 } else { 100 };
-                    let reply = identity_plist(&settings, Some(sc), snapshot.record);
+                    let updates = if let Some(peer) = verified {
+                        let Ok(batch) = peer.sync(dict.get(identity::oti::REVOCATIONS), true).await else { break };
+                        batch
+                    } else { None };
+                    let reply = discovery_plist(&settings, Some(sc), snapshot.record, updates);
                     if answer(&mut conn, &reply, false).await.is_err() {
                         break;
                     }
@@ -748,6 +752,10 @@ async fn answer<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin>(
 }
 
 fn identity_plist(settings: &Settings, status_code: Option<i64>, record: Option<Vec<u8>>) -> Vec<u8> {
+    discovery_plist(settings, status_code, record, None)
+}
+
+fn discovery_plist(settings: &Settings, status_code: Option<i64>, record: Option<Vec<u8>>, updates: Option<PlistValue>) -> Vec<u8> {
     let (name, model, media_mode) = {
         let s = settings.lock().unwrap_or_else(|e| e.into_inner());
         (s.name.clone(), s.model.clone(), s.media_mode)
@@ -759,6 +767,9 @@ fn identity_plist(settings: &Settings, status_code: Option<i64>, record: Option<
     dict.insert("ReceiverModelName".into(), PlistValue::String(model));
     if let Some(rec) = record {
         dict.insert("ReceiverRecordData".into(), PlistValue::Data(rec));
+    }
+    if let Some(updates) = updates {
+        dict.insert(identity::oti::REVOCATIONS.into(), updates);
     }
     if let Some(sc) = status_code {
         dict.insert("StatusCode".into(), PlistValue::Integer(sc.into()));
