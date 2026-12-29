@@ -2,7 +2,10 @@
 //! Non-exportable, user-scoped signing keys. No software provider fallback.
 
 use crate::KeyId;
-use rustls_cng::{key::NCryptKey, signer::CngSigningKey};
+use rustls_cng::{
+    key::{NCryptKey, SignaturePadding},
+    signer::CngSigningKey,
+};
 use std::{io, mem::size_of};
 use windows_sys::Win32::Security::Cryptography::*;
 
@@ -185,6 +188,24 @@ pub mod openpgp {
     pub fn delete(id: &KeyId) -> io::Result<()> {
         let provider = Provider::open()?;
         missing_key_is_ok(open_key(&provider, id, Profile::OpenPgp).and_then(delete_handle))
+    }
+    /// Sign a raw 32-byte SHA-256 digest with a TPM-backed P-256 OpenPGP key.
+    /// Returns ASN.1 DER ECDSA signature (r, s).
+    pub fn sign_digest(key: &CngSigningKey, digest: &[u8]) -> io::Result<Vec<u8>> {
+        if digest.len() != 32 {
+            return Err(io::ErrorKind::InvalidInput.into());
+        }
+        let sig = key
+            .key()
+            .sign(digest, SignaturePadding::None)
+            .map_err(|e| io::Error::other(e.to_string()))?;
+        if sig.len() != 64 {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "unexpected P-256 signature length",
+            ));
+        }
+        crate::external_tpm::der_ecdsa(&sig[..32], &sig[32..])
     }
     #[test]
     fn labels_are_disjoint() {

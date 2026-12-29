@@ -183,11 +183,7 @@ pub fn revoke(
     Ok(update)
 }
 
-fn revoked_path(
-    root: &std::path::Path,
-    account: &[u8; 32],
-    device: &[u8; 32],
-) -> std::path::PathBuf {
+fn revoked_path(root: &std::path::Path, account: &[u8], device: &[u8]) -> std::path::PathBuf {
     root.join("revoked-v1")
         .join(hex::encode(account))
         .join(hex::encode(device))
@@ -195,9 +191,41 @@ fn revoked_path(
 
 /// Absence is not evidence of freshness. Read errors must not grant access.
 pub fn locally_revoked(root: &std::path::Path, account: &[u8; 32], device: &[u8; 32]) -> bool {
+    locally_revoked_raw(root, account, device)
+}
+
+/// Version-agnostic revocation lookup for managed v6 and external v4 identities.
+pub fn locally_revoked_raw(root: &std::path::Path, account: &[u8], device: &[u8]) -> bool {
+    if account.is_empty() || device.is_empty() {
+        return true;
+    }
     revoked_path(root, account, device)
         .try_exists()
         .unwrap_or(true)
+}
+
+/// Persist an already-verified revocation record under raw fingerprint bytes.
+pub fn store_revocation_raw(
+    root: &std::path::Path,
+    account: &[u8],
+    device: &[u8],
+    bytes: &[u8],
+) -> std::io::Result<()> {
+    use std::io::{ErrorKind, Write};
+    if account.is_empty() || device.is_empty() || bytes.is_empty() || bytes.len() > 65536 {
+        return Err(ErrorKind::InvalidData.into());
+    }
+    let path = revoked_path(root, account, device);
+    std::fs::create_dir_all(path.parent().unwrap())?;
+    match std::fs::File::create_new(&path) {
+        Ok(mut file) => {
+            file.write_all(bytes)?;
+            file.sync_all()?;
+        }
+        Err(e) if e.kind() == ErrorKind::AlreadyExists => {}
+        Err(e) => return Err(e),
+    }
+    Ok(())
 }
 
 /// Merge a signed offline update monotonically. An older active certificate
@@ -213,18 +241,7 @@ pub fn import_revocation(root: &std::path::Path, bytes: &[u8]) -> std::io::Resul
 }
 
 fn store_revocation(root: &std::path::Path, p: &Profile, bytes: &[u8]) -> std::io::Result<()> {
-    use std::io::{ErrorKind, Write};
-    let path = revoked_path(root, &p.primary_fp, &p.device_fp);
-    std::fs::create_dir_all(path.parent().unwrap())?;
-    match std::fs::File::create_new(&path) {
-        Ok(mut file) => {
-            file.write_all(bytes)?;
-            file.sync_all()?;
-        }
-        Err(e) if e.kind() == ErrorKind::AlreadyExists => {}
-        Err(e) => return Err(e),
-    }
-    Ok(())
+    store_revocation_raw(root, &p.primary_fp, &p.device_fp, bytes)
 }
 
 pub const SYNC_LIMIT: usize = 8;

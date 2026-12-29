@@ -5,6 +5,7 @@ use crate::{
     admin::{AdminKey, AdminVault},
     device::{p256_device, sign_update, Change},
     history::State,
+    primary::{bind_device, PrimarySigner},
     profile, Error,
 };
 use p256::{
@@ -136,6 +137,40 @@ impl Reviewed {
         }
         Ok(bytes)
     }
+
+    /// Approve the reviewed device using a TPM-backed primary key instead of an
+    /// AdminVault. The primary signs a fresh one-year authentication binding.
+    pub fn approve_with_signer(
+        self,
+        local: &[u8],
+        approved: &str,
+        signer: &PrimarySigner,
+        root: &std::path::Path,
+    ) -> Result<Vec<u8>, Error> {
+        let p = profile::inspect(local)?;
+        let fp: [u8; 32] = self
+            .device
+            .fingerprint()
+            .as_bytes()
+            .try_into()
+            .map_err(|_| BAD)?;
+        if !self.invite.current()
+            || self.device() != approved
+            || p.primary_fp != self.owner()
+            || !matches!(p.state, State::Active { .. })
+            || p.device_fp == fp
+            || profile::locally_revoked(root, &p.primary_fp, &fp)
+            || profile::locally_revoked(root, &p.primary_fp, &p.device_fp)
+            || signer.public_key().fingerprint().as_bytes() != &p.primary_fp
+        {
+            return Err(BAD);
+        }
+        let until = Timestamp::now()
+            .as_secs()
+            .checked_add(365 * 86400)
+            .ok_or(BAD)?;
+        bind_device(local, &self.device, signer, until)
+    }
 }
 
 #[cfg(windows)]
@@ -218,20 +253,31 @@ mod tests {
         use crate::windows::Pending;
         use nekodrop_appleid_tpm::signing::openpgp;
         let admin = AdminKey::generate();
-        let (account, vault) = crate::admin::create_primary(&crate::RecoveryCode::generate(), &admin).unwrap();
+        let (account, vault) =
+            crate::admin::create_primary(&crate::RecoveryCode::generate(), &admin).unwrap();
         let primary = Pending::begin().unwrap();
         let local = profile::bind_local(&account, &vault, &admin, &primary).unwrap();
         let owner = profile::inspect(&local).unwrap().primary_fp;
         let invite = Invitation::new(owner);
         let joining = Pending::begin().unwrap();
         let fp = joining.enrollment_fingerprint();
-        let response = joining.enrollment_response(&invite.encode(), &owner).unwrap();
+        let response = joining
+            .enrollment_response(&invite.encode(), &owner)
+            .unwrap();
         let reviewed = invite.verify(&response).unwrap();
         assert_eq!(reviewed.device(), fp);
         let root = std::env::temp_dir().join(format!("oti-hardware-{}", rand::random::<u64>()));
-        let cert = reviewed.approve(&local, &fp, &vault, &admin, &root).unwrap();
-        let reference = joining.finish_enrollment(&owner, &cert, &root, |_| Ok(())).unwrap();
-        let signer = profile::open_device(&cert, reference.id.as_str().as_bytes(), reference.created.as_secs());
+        let cert = reviewed
+            .approve(&local, &fp, &vault, &admin, &root)
+            .unwrap();
+        let reference = joining
+            .finish_enrollment(&owner, &cert, &root, |_| Ok(()))
+            .unwrap();
+        let signer = profile::open_device(
+            &cert,
+            reference.id.as_str().as_bytes(),
+            reference.created.as_secs(),
+        );
         let reopened = signer.is_ok();
         drop(signer);
         openpgp::delete(&reference.id).unwrap();

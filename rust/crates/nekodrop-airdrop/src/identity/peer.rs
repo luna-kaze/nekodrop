@@ -63,10 +63,17 @@ impl ClientCertVerifier for RequestProof {
 pub(crate) enum Relationship {
     #[default]
     Unknown,
-    OpenPgp([u8; 32]),
+    OpenPgp(open_transfer_identity::Fingerprint),
     Stranger,
     Contact,
     SameAccount,
+}
+pub(crate) fn fingerprint_hex(fp: open_transfer_identity::Fingerprint) -> String {
+    let bytes: &[u8] = match &fp {
+        open_transfer_identity::Fingerprint::V4(b) => b,
+        open_transfer_identity::Fingerprint::V6(b) => b,
+    };
+    bytes.iter().map(|b| format!("{b:02X}")).collect()
 }
 impl Relationship {
     pub(crate) fn label(self) -> &'static str {

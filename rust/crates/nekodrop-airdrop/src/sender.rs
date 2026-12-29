@@ -4,16 +4,16 @@
 //! over TLS on `/Upload`. Like Apple's sender it streams a ZIP instead when a
 //! file is 8 GiB or larger (#476).
 
+use crate::common::names::casefold;
+use crate::common::time::now_secs;
+use crate::control::{self, Phase};
 use crate::cpio::{self, DIRECTORY_MODE, FILE_MODE};
 use crate::dvzip::Encoder;
-use crate::control::{self, Phase};
-use crate::engine::{Events, progress_gap};
+use crate::engine::{progress_gap, Events};
 use crate::http::{self, Conn, Framing};
 use crate::identity;
 use crate::receiver::{is_web_link, tune_socket, DEFAULT_MODEL};
 use crate::zip;
-use crate::common::names::casefold;
-use crate::common::time::now_secs;
 use plist::Value as PlistValue;
 use std::collections::HashSet;
 use std::io;
@@ -69,14 +69,24 @@ impl Outcome {
 #[derive(Debug)]
 pub enum ProbeError {
     Unwilling(String),
-    Unreachable { kind: io::ErrorKind, phase: &'static str, port: u16, detail: String },
+    Unreachable {
+        kind: io::ErrorKind,
+        phase: &'static str,
+        port: u16,
+        detail: String,
+    },
 }
 
 impl std::fmt::Display for ProbeError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             ProbeError::Unwilling(s) => f.write_str(s),
-            ProbeError::Unreachable { phase, port, detail, .. } => write!(f, "{phase}:{port} {detail}"),
+            ProbeError::Unreachable {
+                phase,
+                port,
+                detail,
+                ..
+            } => write!(f, "{phase}:{port} {detail}"),
         }
     }
 }
@@ -86,9 +96,19 @@ pub enum DeliverError {
     ReceiverChanged,
     Cancelled,
     Unconfirmed(String),
-    Timeout { was_accepted: bool },
-    Retryable { ask_drop: bool, refused: bool, reached: bool, detail: String },
-    Failed { reached: bool, detail: String },
+    Timeout {
+        was_accepted: bool,
+    },
+    Retryable {
+        ask_drop: bool,
+        refused: bool,
+        reached: bool,
+        detail: String,
+    },
+    Failed {
+        reached: bool,
+        detail: String,
+    },
 }
 
 pub fn outgoing(paths: &[String]) -> Result<Vec<OutgoingFile>, (&'static str, String)> {
@@ -134,7 +154,11 @@ pub fn outgoing(paths: &[String]) -> Result<Vec<OutgoingFile>, (&'static str, St
 }
 
 pub fn outgoing_urls(urls: &[String]) -> Result<Vec<String>, (&'static str, String)> {
-    let cleaned: Vec<String> = urls.iter().map(|u| u.trim().to_string()).filter(|u| !u.is_empty()).collect();
+    let cleaned: Vec<String> = urls
+        .iter()
+        .map(|u| u.trim().to_string())
+        .filter(|u| !u.is_empty())
+        .collect();
     if cleaned.is_empty() {
         return Err(("not_a_link", "no URL to send".into()));
     }
@@ -168,8 +192,14 @@ impl Packer {
         } else {
             let size = if payload_bytes(files) <= crate::dvzip::SMALL_BLOCK_BYTES as u64 {
                 crate::dvzip::SMALL_BLOCK_BYTES
-            } else { crate::dvzip::BLOCK_BYTES };
-            Packer::Cpio(cpio::Writer::new(), Encoder::sized(size), Vec::with_capacity(256))
+            } else {
+                crate::dvzip::BLOCK_BYTES
+            };
+            Packer::Cpio(
+                cpio::Writer::new(),
+                Encoder::sized(size),
+                Vec::with_capacity(256),
+            )
         }
     }
 
@@ -197,7 +227,12 @@ impl Packer {
 
     fn start(&mut self, wire: &mut Vec<u8>) -> Result<u64, cpio::CpioError> {
         match self {
-            Packer::Cpio(w, enc, buf) => Self::cpio(|b| w.member(b, ".", DIRECTORY_MODE, 0, now_secs() as u64), enc, buf, wire),
+            Packer::Cpio(w, enc, buf) => Self::cpio(
+                |b| w.member(b, ".", DIRECTORY_MODE, 0, now_secs() as u64),
+                enc,
+                buf,
+                wire,
+            ),
             Packer::Zip(_) => Ok(0),
         }
     }
@@ -206,7 +241,12 @@ impl Packer {
         match self {
             Packer::Cpio(w, enc, buf) => {
                 let name = format!("./{}", file.name);
-                Self::cpio(|b| w.member(b, &name, FILE_MODE, file.size, file.mtime), enc, buf, wire)
+                Self::cpio(
+                    |b| w.member(b, &name, FILE_MODE, file.size, file.mtime),
+                    enc,
+                    buf,
+                    wire,
+                )
             }
             Packer::Zip(w) => {
                 let before = wire.len();
@@ -256,7 +296,12 @@ pub fn archive_bytes(files: &[OutgoingFile]) -> u64 {
         return zip::archive_length(files.iter().map(|f| (f.name.as_str(), f.size)));
     }
     let names: Vec<String> = files.iter().map(|f| format!("./{}", f.name)).collect();
-    let iter = std::iter::once((".", 0u64)).chain(names.iter().zip(files.iter()).map(|(n, f)| (n.as_str(), f.size)));
+    let iter = std::iter::once((".", 0u64)).chain(
+        names
+            .iter()
+            .zip(files.iter())
+            .map(|(n, f)| (n.as_str(), f.size)),
+    );
     cpio::archive_length(iter)
 }
 
@@ -282,7 +327,9 @@ pub fn uniform_type(name: &str) -> &'static str {
 }
 
 fn is_cert_refusal(err: &io::Error) -> bool {
-    let mut cur: Option<&(dyn std::error::Error + 'static)> = err.get_ref().map(|e| e as &(dyn std::error::Error + 'static));
+    let mut cur: Option<&(dyn std::error::Error + 'static)> = err
+        .get_ref()
+        .map(|e| e as &(dyn std::error::Error + 'static));
     while let Some(e) = cur {
         if let Some(tokio_rustls::rustls::Error::AlertReceived(alert)) =
             e.downcast_ref::<tokio_rustls::rustls::Error>()
@@ -308,7 +355,11 @@ pub(crate) const DROPPED: &str = "remote disconnected";
 fn probe_detail(e: &io::Error) -> String {
     use io::ErrorKind::{BrokenPipe, ConnectionAborted, ConnectionReset, UnexpectedEof};
     let text = e.to_string();
-    if matches!(e.kind(), UnexpectedEof | ConnectionReset | ConnectionAborted | BrokenPipe) && !text.starts_with(DROPPED) {
+    if matches!(
+        e.kind(),
+        UnexpectedEof | ConnectionReset | ConnectionAborted | BrokenPipe
+    ) && !text.starts_with(DROPPED)
+    {
         format!("{DROPPED}: {text}")
     } else {
         text
@@ -413,9 +464,12 @@ async fn post_plist<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin>(
     .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "write timed out"))??;
 
     let resp_head = tokio::time::timeout(timeout, conn.final_head(timeout))
-        .await.map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "response timed out"))??;
-    let close = resp_head.header("Connection").is_some_and(|v|
-        v.split(',').any(|token| token.trim().eq_ignore_ascii_case("close")));
+        .await
+        .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "response timed out"))??;
+    let close = resp_head.header("Connection").is_some_and(|v| {
+        v.split(',')
+            .any(|token| token.trim().eq_ignore_ascii_case("close"))
+    });
     let status = resp_head.status();
     let resp_body = match http::framing(&resp_head, MAX_RESPONSE_BYTES) {
         Ok(Framing::Length(0)) => Vec::new(),
@@ -423,11 +477,19 @@ async fn post_plist<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin>(
             .read_small_body(&resp_head, MAX_RESPONSE_BYTES, timeout)
             .await
             .map_err(|e| {
-                let kind = if e.status == 408 { io::ErrorKind::TimedOut } else { io::ErrorKind::InvalidData };
+                let kind = if e.status == 408 {
+                    io::ErrorKind::TimedOut
+                } else {
+                    io::ErrorKind::InvalidData
+                };
                 io::Error::new(kind, e.message)
             })?,
-        Err(_) if resp_head.header("Content-Length").is_none()
-            && resp_head.header("Transfer-Encoding").is_none() => Vec::new(),
+        Err(_)
+            if resp_head.header("Content-Length").is_none()
+                && resp_head.header("Transfer-Encoding").is_none() =>
+        {
+            Vec::new()
+        }
         Err(e) => return Err(io::Error::new(io::ErrorKind::InvalidData, e.message)),
     };
     Ok((status, resp_body, close))
@@ -467,7 +529,11 @@ pub async fn receiver_identity(
     let mut conn = Conn::new(stream);
     let mut dict = plist::Dictionary::new();
     if let Some(peer) = oti {
-        if let Some(batch) = peer.sync(None, true).await.map_err(|_| ProbeError::Unwilling("OTI revocation check failed".into()))? {
+        if let Some(batch) = peer
+            .sync(None, true)
+            .await
+            .map_err(|_| ProbeError::Unwilling("OTI revocation check failed".into()))?
+        {
             dict.insert(identity::oti::REVOCATIONS.into(), batch);
         }
     } else if !identity::oti::is_client(&tls) {
@@ -491,10 +557,15 @@ pub async fn receiver_identity(
         return Ok(None);
     };
     if let Some(peer) = oti {
-        peer.sync(ans.get(identity::oti::REVOCATIONS), false).await
+        peer.sync(ans.get(identity::oti::REVOCATIONS), false)
+            .await
             .map_err(|_| ProbeError::Unwilling("OTI revocation check failed".into()))?;
     }
-    let Some(name) = ans.get("ReceiverComputerName").and_then(|v| v.as_string()).filter(|s| !s.is_empty()) else {
+    let Some(name) = ans
+        .get("ReceiverComputerName")
+        .and_then(|v| v.as_string())
+        .filter(|s| !s.is_empty())
+    else {
         return Ok(None);
     };
     let model = ans
@@ -509,7 +580,7 @@ pub async fn receiver_identity(
     };
     if let Some(peer) = oti {
         return Ok(Some(ReceiverIdentity {
-            name: format!("OpenPGP · {} · {name}", hex::encode_upper(peer.account)),
+            name: format!("OpenPGP · {} · {name}", peer.account_hex()),
             model,
             certificate,
             route,
@@ -529,8 +600,16 @@ pub async fn receiver_identity(
         .map(Vec::from);
     let relationship = tokio::task::spawn_blocking(move || {
         identity::peer::classify(&certs, remote.as_deref(), identity::record().as_deref())
-    }).await.unwrap_or(identity::peer::Relationship::Unknown);
-    Ok(Some(ReceiverIdentity { name: name.to_string(), model, certificate, route, relationship }))
+    })
+    .await
+    .unwrap_or(identity::peer::Relationship::Unknown);
+    Ok(Some(ReceiverIdentity {
+        name: name.to_string(),
+        model,
+        certificate,
+        route,
+        relationship,
+    }))
 }
 
 pub struct SendWatch {
@@ -594,27 +673,52 @@ impl SendWatch {
         let now = Instant::now();
         let pressure = control::pressure();
         if let Some(r) = self.route.get() {
-            r.history.lock().unwrap_or_else(|e| e.into_inner()).plan(now, r.discover, self.total(), pressure)
+            r.history.lock().unwrap_or_else(|e| e.into_inner()).plan(
+                now,
+                r.discover,
+                self.total(),
+                pressure,
+            )
         } else {
             control::History::default().plan(now, Duration::ZERO, self.total(), pressure)
         }
     }
 
-    fn connect_budget(&self) -> Duration { self.plan().connect }
+    fn connect_budget(&self) -> Duration {
+        self.plan().connect
+    }
 
     fn wrote(&self, payload: u64, bytes: usize, time: Duration) {
         self.wire.fetch_add(bytes as u64, Ordering::Relaxed);
         self.submitted.store(payload, Ordering::Release);
-        if time > Duration::from_millis(80) { self.stalls.fetch_add(1, Ordering::Relaxed); }
+        if time > Duration::from_millis(80) {
+            self.stalls.fetch_add(1, Ordering::Relaxed);
+        }
         self.progress(payload);
     }
 
-    pub fn total(&self) -> u64 { self.total.load(Ordering::Acquire) }
+    pub fn total(&self) -> u64 {
+        self.total.load(Ordering::Acquire)
+    }
 
-    pub fn state(&self, state: &str, done: Option<u64>, reason: Option<&str>, detail: Option<&str>) {
-        if matches!(state, "sent" | "failed" | "cancelled" | "declined" | "refused") {
-            if self.terminal.swap(true, Ordering::AcqRel) { return; }
-            if matches!(reason, Some("unreachable" | "broken" | "stalled" | "unconfirmed")) {
+    pub fn state(
+        &self,
+        state: &str,
+        done: Option<u64>,
+        reason: Option<&str>,
+        detail: Option<&str>,
+    ) {
+        if matches!(
+            state,
+            "sent" | "failed" | "cancelled" | "declined" | "refused"
+        ) {
+            if self.terminal.swap(true, Ordering::AcqRel) {
+                return;
+            }
+            if matches!(
+                reason,
+                Some("unreachable" | "broken" | "stalled" | "unconfirmed")
+            ) {
                 if let Some(r) = self.route.get() {
                     r.history.lock().unwrap_or_else(|e| e.into_inner()).failed();
                 }
@@ -677,7 +781,12 @@ impl SendWatch {
             }
             *s = Some(now);
         }
-        if let Some(cb) = self.on_progress.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
+        if let Some(cb) = self
+            .on_progress
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_ref()
+        {
             cb();
         }
         self.state("sending", Some(done.min(self.total())), None, None);
@@ -705,34 +814,68 @@ pub fn file_icon(raw: Option<&str>) -> Option<Vec<u8>> {
     use base64::Engine;
     let raw = raw.filter(|s| (16..=140_000).contains(&s.len()))?;
     let icon = base64::engine::general_purpose::STANDARD.decode(raw).ok()?;
-    (16..=FILE_ICON_MAX_BYTES).contains(&icon.len()).then_some(icon)
+    (16..=FILE_ICON_MAX_BYTES)
+        .contains(&icon.len())
+        .then_some(icon)
 }
 
-fn ask_body(sender_name: &str, files: &[OutgoingFile], transfer_id: &str, file_icon: Option<&[u8]>) -> plist::Dictionary {
+fn ask_body(
+    sender_name: &str,
+    files: &[OutgoingFile],
+    transfer_id: &str,
+    file_icon: Option<&[u8]>,
+) -> plist::Dictionary {
     let mut tid = plist::Dictionary::new();
     tid.insert("id".into(), PlistValue::String(transfer_id.into()));
     let mut ttype = plist::Dictionary::new();
-    ttype.insert("files".into(), PlistValue::Dictionary(plist::Dictionary::new()));
+    ttype.insert(
+        "files".into(),
+        PlistValue::Dictionary(plist::Dictionary::new()),
+    );
 
     let mut plist_files = Vec::with_capacity(files.len());
     for f in files {
         let mut fd = plist::Dictionary::new();
         fd.insert("FileName".into(), PlistValue::String(f.name.clone()));
-        fd.insert("FileType".into(), PlistValue::String(uniform_type(&f.name).into()));
-        fd.insert("FileSize".into(), PlistValue::Integer((f.size as i64).into()));
-        fd.insert("FileBomPath".into(), PlistValue::String(format!("./{}", f.name)));
+        fd.insert(
+            "FileType".into(),
+            PlistValue::String(uniform_type(&f.name).into()),
+        );
+        fd.insert(
+            "FileSize".into(),
+            PlistValue::Integer((f.size as i64).into()),
+        );
+        fd.insert(
+            "FileBomPath".into(),
+            PlistValue::String(format!("./{}", f.name)),
+        );
         fd.insert("FileIsDirectory".into(), PlistValue::Boolean(false));
-        fd.insert("ShouldConvertMediaFormats".into(), PlistValue::Boolean(false));
+        fd.insert(
+            "ShouldConvertMediaFormats".into(),
+            PlistValue::Boolean(false),
+        );
         plist_files.push(PlistValue::Dictionary(fd));
     }
 
     let mut dict = plist::Dictionary::new();
     dict.insert("TransferID".into(), PlistValue::Dictionary(tid));
     dict.insert("TransferType".into(), PlistValue::Dictionary(ttype));
-    dict.insert("SenderID".into(), PlistValue::String(hex::encode(rand::random::<[u8; 6]>())));
-    dict.insert("BundleID".into(), PlistValue::String("com.apple.finder".into()));
-    dict.insert("SenderComputerName".into(), PlistValue::String(sender_name.into()));
-    dict.insert("SenderModelName".into(), PlistValue::String(DEFAULT_MODEL.into()));
+    dict.insert(
+        "SenderID".into(),
+        PlistValue::String(hex::encode(rand::random::<[u8; 6]>())),
+    );
+    dict.insert(
+        "BundleID".into(),
+        PlistValue::String("com.apple.finder".into()),
+    );
+    dict.insert(
+        "SenderComputerName".into(),
+        PlistValue::String(sender_name.into()),
+    );
+    dict.insert(
+        "SenderModelName".into(),
+        PlistValue::String(DEFAULT_MODEL.into()),
+    );
     if let Some(rec) = identity::record() {
         dict.insert("SenderRecordData".into(), PlistValue::Data(rec));
     }
@@ -749,15 +892,30 @@ fn link_ask_body(sender_name: &str, urls: &[String], transfer_id: &str) -> plist
     let mut tid = plist::Dictionary::new();
     tid.insert("id".into(), PlistValue::String(transfer_id.into()));
     let mut ttype = plist::Dictionary::new();
-    ttype.insert("links".into(), PlistValue::Dictionary(plist::Dictionary::new()));
+    ttype.insert(
+        "links".into(),
+        PlistValue::Dictionary(plist::Dictionary::new()),
+    );
 
     let mut dict = plist::Dictionary::new();
     dict.insert("TransferID".into(), PlistValue::Dictionary(tid));
     dict.insert("TransferType".into(), PlistValue::Dictionary(ttype));
-    dict.insert("SenderID".into(), PlistValue::String(hex::encode(rand::random::<[u8; 6]>())));
-    dict.insert("BundleID".into(), PlistValue::String("com.apple.mobilesafari".into()));
-    dict.insert("SenderComputerName".into(), PlistValue::String(sender_name.into()));
-    dict.insert("SenderModelName".into(), PlistValue::String(DEFAULT_MODEL.into()));
+    dict.insert(
+        "SenderID".into(),
+        PlistValue::String(hex::encode(rand::random::<[u8; 6]>())),
+    );
+    dict.insert(
+        "BundleID".into(),
+        PlistValue::String("com.apple.mobilesafari".into()),
+    );
+    dict.insert(
+        "SenderComputerName".into(),
+        PlistValue::String(sender_name.into()),
+    );
+    dict.insert(
+        "SenderModelName".into(),
+        PlistValue::String(DEFAULT_MODEL.into()),
+    );
     if let Some(rec) = identity::record() {
         dict.insert("SenderRecordData".into(), PlistValue::Data(rec));
     }
@@ -792,15 +950,24 @@ fn frame_chunk(buf: &mut Vec<u8>) -> &[u8] {
 /// Only accept an explicit feature field from the selected TLS exchange.
 /// DNS TXT flags are discovery flags, not this bitmap.
 fn features(dict: &plist::Dictionary) -> Option<u32> {
-    let value = dict.get("ReceiverFeatureFlags").or_else(|| dict.get("receiverFeatureFlags"))?;
+    let value = dict
+        .get("ReceiverFeatureFlags")
+        .or_else(|| dict.get("receiverFeatureFlags"))?;
     u32::try_from(value.as_unsigned_integer()?).ok()
 }
 
 async fn offer(
-    address: Ipv6Addr, port: u16, scope: u32, tls: &Arc<ClientConfig>,
-    watch: &SendWatch, body: &plist::Dictionary, ask_timeout: Duration,
+    address: Ipv6Addr,
+    port: u16,
+    scope: u32,
+    tls: &Arc<ClientConfig>,
+    watch: &SendWatch,
+    body: &plist::Dictionary,
+    ask_timeout: Duration,
 ) -> Result<(Conn<TlsStream<TcpStream>>, u16, Vec<u8>, bool), DeliverError> {
-    if watch.cancelled.load(Ordering::Acquire) { return Err(DeliverError::Cancelled); }
+    if watch.cancelled.load(Ordering::Acquire) {
+        return Err(DeliverError::Cancelled);
+    }
     watch.stage(Phase::Connect);
     let started = Instant::now();
     let budget = watch.connect_budget();
@@ -824,7 +991,10 @@ async fn offer(
     };
     watch.connected(&stream, peer)?;
     if let Some(r) = watch.route.get() {
-        r.history.lock().unwrap_or_else(|e| e.into_inner()).sample_latency(started.elapsed(), Instant::now());
+        r.history
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .sample_latency(started.elapsed(), Instant::now());
     }
     watch.stage(Phase::Ask);
     let mut conn = Conn::new(stream);
@@ -852,8 +1022,13 @@ async fn offer(
 fn ask_result(status: u16) -> Result<Outcome, DeliverError> {
     match status {
         401 | 403 => Ok(Outcome::Declined),
-        408 | 504 => Err(DeliverError::Timeout { was_accepted: false }),
-        _ => Err(DeliverError::Failed { reached: true, detail: format!("/Ask HTTP {status}") }),
+        408 | 504 => Err(DeliverError::Timeout {
+            was_accepted: false,
+        }),
+        _ => Err(DeliverError::Failed {
+            reached: true,
+            detail: format!("/Ask HTTP {status}"),
+        }),
     }
 }
 
@@ -870,9 +1045,14 @@ pub async fn deliver(
 ) -> Result<Outcome, DeliverError> {
     let transfer_id = &watch.transfer_id;
     let host_hdr = format_host(address, scope);
-    let body = watch.offer.get_or_init(|| ask_body(sender_name, files, transfer_id, file_icon));
-    let (mut conn, status, reply, close) = offer(address, port, scope, &tls, watch, body, ASK_TIMEOUT).await?;
-    if status != 200 { return ask_result(status); }
+    let body = watch
+        .offer
+        .get_or_init(|| ask_body(sender_name, files, transfer_id, file_icon));
+    let (mut conn, status, reply, close) =
+        offer(address, port, scope, &tls, watch, body, ASK_TIMEOUT).await?;
+    if status != 200 {
+        return ask_result(status);
+    }
 
     let total = payload_bytes(files);
     log::info!(
@@ -899,11 +1079,19 @@ pub async fn deliver(
         watch.connected(&stream, peer)?;
         conn = Conn::new(stream);
     }
-    let flags = plist::from_bytes::<plist::Dictionary>(&reply).ok().as_ref().and_then(features)
-        .or_else(|| watch.route.get().map(|r| r.features)).unwrap_or_default();
+    let flags = plist::from_bytes::<plist::Dictionary>(&reply)
+        .ok()
+        .as_ref()
+        .and_then(features)
+        .or_else(|| watch.route.get().map(|r| r.features))
+        .unwrap_or_default();
     let plan = watch.plan();
     crate::receiver::set_send_budget(conn.io.get_ref().0, plan.send_buffer);
-    let packer = if flags == 0 { Packer::new(files) } else { Packer::negotiated(files, flags) };
+    let packer = if flags == 0 {
+        Packer::new(files)
+    } else {
+        Packer::negotiated(files, flags)
+    };
     let content_type = packer.content_type();
     let upload_head = format!(
         "POST /Upload HTTP/1.1\r\nHost: {host_hdr}\r\nUser-Agent: AirDrop/1.0\r\nConnection: keep-alive\r\nTotalBytes: {total}\r\nContent-Type: {content_type}\r\nTransferID: {transfer_id}\r\nTransfer-Encoding: chunked\r\n\r\n"
@@ -935,8 +1123,11 @@ pub async fn deliver(
     }
     let upload_elapsed = started.elapsed();
     watch.uploaded();
-    let patience = if needs_zip(files) { LARGE_ANSWER_TIMEOUT } else {
-        plan.receipt.max((upload_elapsed / 5).min(LARGE_ANSWER_TIMEOUT))
+    let patience = if needs_zip(files) {
+        LARGE_ANSWER_TIMEOUT
+    } else {
+        plan.receipt
+            .max((upload_elapsed / 5).min(LARGE_ANSWER_TIMEOUT))
     };
     let resp = tokio::select! {
         biased;
@@ -959,14 +1150,25 @@ pub async fn deliver(
     let wire = watch.wire.load(Ordering::Relaxed);
     let stalls = watch.stalls.load(Ordering::Relaxed);
     if let Some(r) = watch.route.get() {
-        r.history.lock().unwrap_or_else(|e| e.into_inner()).completed(wire, upload_elapsed, stalls);
+        r.history
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .completed(wire, upload_elapsed, stalls);
     }
-    log::info!("AirDrop feedback payload={total} wire={wire} stalls={stalls} read_ceiling={} tx_budget={}",
-        plan.read, plan.send_buffer);
+    log::info!(
+        "AirDrop feedback payload={total} wire={wire} stalls={stalls} read_ceiling={} tx_budget={}",
+        plan.read,
+        plan.send_buffer
+    );
     let mbs = total as f64 / (1024.0 * 1024.0) / secs;
-    log::info!("AirDrop TX bytes={} upload_ms={} ack_ms={} upload_MiB_s={:.1} total_MiB_s={:.1}",
-        total, upload_elapsed.as_millis(), started.elapsed().saturating_sub(upload_elapsed).as_millis(),
-        total as f64 / 1048576. / upload_elapsed.as_secs_f64().max(0.001), mbs);
+    log::info!(
+        "AirDrop TX bytes={} upload_ms={} ack_ms={} upload_MiB_s={:.1} total_MiB_s={:.1}",
+        total,
+        upload_elapsed.as_millis(),
+        started.elapsed().saturating_sub(upload_elapsed).as_millis(),
+        total as f64 / 1048576. / upload_elapsed.as_secs_f64().max(0.001),
+        mbs
+    );
     log::info!("sent, at {mbs:.1} MB/s");
     Ok(Outcome::Sent)
 }
@@ -980,16 +1182,26 @@ pub async fn deliver_urls(
     urls: &[String],
     watch: &Arc<SendWatch>,
 ) -> Result<Outcome, DeliverError> {
-    let body = watch.offer.get_or_init(|| link_ask_body(sender_name, urls, &watch.transfer_id));
-    let (_, status, _, _) = match offer(address, port, scope, &tls, watch, body, LINK_ASK_TIMEOUT).await {
-        // Inline links can have been stored before their /Ask reply was
-        // lost. Replaying would create duplicates on the receiver.
-        Err(DeliverError::Retryable { ask_drop: true, detail, .. }) => return Err(DeliverError::Unconfirmed(detail)),
-        Err(DeliverError::Timeout { .. }) if watch.reached.load(Ordering::Acquire) =>
-            return Err(DeliverError::Unconfirmed("link reply timed out".into())),
-        result => result?,
-    };
-    if status != 200 { return ask_result(status); }
+    let body = watch
+        .offer
+        .get_or_init(|| link_ask_body(sender_name, urls, &watch.transfer_id));
+    let (_, status, _, _) =
+        match offer(address, port, scope, &tls, watch, body, LINK_ASK_TIMEOUT).await {
+            // Inline links can have been stored before their /Ask reply was
+            // lost. Replaying would create duplicates on the receiver.
+            Err(DeliverError::Retryable {
+                ask_drop: true,
+                detail,
+                ..
+            }) => return Err(DeliverError::Unconfirmed(detail)),
+            Err(DeliverError::Timeout { .. }) if watch.reached.load(Ordering::Acquire) => {
+                return Err(DeliverError::Unconfirmed("link reply timed out".into()))
+            }
+            result => result?,
+        };
+    if status != 200 {
+        return ask_result(status);
+    }
     log::info!("link accepted ({} url(s))", urls.len());
     watch.accepted();
     Ok(Outcome::Sent)
@@ -1009,7 +1221,9 @@ pub(crate) mod tests {
             let prefix = format!("{n:x}\r\n");
             assert!(frame.starts_with(prefix.as_bytes()));
             assert_eq!(frame.len(), prefix.len() + n + 2);
-            assert!(frame[prefix.len()..prefix.len() + n].iter().all(|b| *b == 0xa5));
+            assert!(frame[prefix.len()..prefix.len() + n]
+                .iter()
+                .all(|b| *b == 0xa5));
             assert!(frame.ends_with(b"\r\n"));
             buf.truncate(HEADROOM);
         }
@@ -1021,8 +1235,19 @@ pub(crate) mod tests {
         use io::ErrorKind::*;
         let detail = |kind, text: &str| probe_detail(&io::Error::new(kind, text));
         assert_eq!(detail(UnexpectedEof, DROPPED), DROPPED);
-        assert!(detail(UnexpectedEof, "peer closed connection without sending TLS close_notify").starts_with(DROPPED));
-        assert!(probe_detail(&io::Error::from_raw_os_error(if cfg!(windows) { 10054 } else { libc::ECONNRESET })).starts_with(DROPPED));
+        assert!(detail(
+            UnexpectedEof,
+            "peer closed connection without sending TLS close_notify"
+        )
+        .starts_with(DROPPED));
+        assert!(
+            probe_detail(&io::Error::from_raw_os_error(if cfg!(windows) {
+                10054
+            } else {
+                libc::ECONNRESET
+            }))
+            .starts_with(DROPPED)
+        );
         assert!(!detail(TimedOut, "write timed out").starts_with(DROPPED));
         assert!(!detail(InvalidData, "received fatal alert").starts_with(DROPPED));
     }
@@ -1031,7 +1256,10 @@ pub(crate) mod tests {
     fn file_icon_limits() {
         let b64 = |n: usize| base64::engine::general_purpose::STANDARD.encode(vec![7u8; n]);
         assert_eq!(file_icon(Some(&b64(16))).map(|i| i.len()), Some(16));
-        assert_eq!(file_icon(Some(&b64(FILE_ICON_MAX_BYTES))).map(|i| i.len()), Some(FILE_ICON_MAX_BYTES));
+        assert_eq!(
+            file_icon(Some(&b64(FILE_ICON_MAX_BYTES))).map(|i| i.len()),
+            Some(FILE_ICON_MAX_BYTES)
+        );
         assert!(file_icon(Some(&b64(FILE_ICON_MAX_BYTES + 1))).is_none());
         assert!(file_icon(Some(&b64(8))).is_none());
         assert!(file_icon(Some("not base64 at all, really not!!")).is_none());
@@ -1055,19 +1283,32 @@ pub(crate) mod tests {
         let mut d = plist::Dictionary::new();
         d.insert("flags".into(), PlistValue::Integer(4u64.into()));
         assert_eq!(features(&d), None);
-        d.insert("ReceiverFeatureFlags".into(), PlistValue::Integer(4u64.into()));
+        d.insert(
+            "ReceiverFeatureFlags".into(),
+            PlistValue::Integer(4u64.into()),
+        );
         assert_eq!(features(&d), Some(4));
     }
 
     pub(crate) async fn fixture(path: String, flags: u32) -> Vec<u8> {
         let files = outgoing(&[path]).unwrap();
         let (incoming, _) = crate::engine::tests::incoming();
-        let w = SendWatch::new(incoming.events.clone(), "tx".to_string(), payload_bytes(&files),
-            CertificateDer::from(vec![42]), Box::new(|| {}));
+        let w = SendWatch::new(
+            incoming.events.clone(),
+            "tx".to_string(),
+            payload_bytes(&files),
+            CertificateDer::from(vec![42]),
+            Box::new(|| {}),
+        );
         let mut wire = Vec::new();
         let packer = Packer::negotiated(&files, flags);
-        tokio::time::timeout(Duration::from_secs(10),
-            pipeline::stream(&mut wire, packer, files, &w)).await.unwrap().unwrap();
+        tokio::time::timeout(
+            Duration::from_secs(10),
+            pipeline::stream(&mut wire, packer, files, &w),
+        )
+        .await
+        .unwrap()
+        .unwrap();
         assert!(wire.ends_with(b"0\r\n\r\n"));
         wire
     }
@@ -1075,10 +1316,21 @@ pub(crate) mod tests {
     /// One file of 8 GiB turns the whole transfer into a ZIP (#476).
     #[test]
     fn large_files_go_as_a_zip() {
-        let file = |name: &str, size| OutgoingFile { path: PathBuf::new(), name: name.into(), size, mtime: 1 };
+        let file = |name: &str, size| OutgoingFile {
+            path: PathBuf::new(),
+            name: name.into(),
+            size,
+            mtime: 1,
+        };
         let small = [file("a", 3), file("b", cpio::MAX_PORTABLE_BYTES)];
-        assert_eq!(Packer::negotiated(&small, 4).content_type(), "application/zip");
-        assert_eq!(Packer::negotiated(&small, 2).content_type(), "application/x-dvzip");
+        assert_eq!(
+            Packer::negotiated(&small, 4).content_type(),
+            "application/zip"
+        );
+        assert_eq!(
+            Packer::negotiated(&small, 2).content_type(),
+            "application/x-dvzip"
+        );
         assert!(matches!(ask_result(503), Err(DeliverError::Failed { .. })));
         assert_eq!(ask_result(401).unwrap(), Outcome::Declined);
         assert_eq!(cpio::MAX_PORTABLE_BYTES, (1 << 33) - 1);

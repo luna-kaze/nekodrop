@@ -1,11 +1,11 @@
 // SPDX-License-Identifier: GPL-2.0-only
-//! Native account settings. Never send recovery material via Live, JSON or logs.
+//! Native account settings for TPM-backed P-256 OpenPGP identities.
 use super::*;
 use nekodrop_core::{
     identity_provider::{AccountProvider, AccountStatus, Namespace},
-    modules::{load_enabled_modules, Modules},
+    modules::{Modules, load_enabled_modules},
 };
-use nekodrop_openpgp_account::{history::State, profile, RecoveryCode};
+use nekodrop_openpgp_account::{history::State, primary, profile};
 use std::{
     fs,
     io::{self, Read, Write},
@@ -16,14 +16,14 @@ use std::{
 #[derive(Clone, Default)]
 pub(super) struct Panel {
     current: Option<Result<Arc<AccountStatus>, ()>>,
-    code: Option<Arc<RecoveryCode>>,
-    restore: Option<[Entity<input::Edit>; 2]>,
     failed: bool,
     contact: Option<Entity<input::Edit>>,
     saved: bool,
     imported: bool,
     #[cfg(windows)]
     join: join::Flow,
+    #[cfg(windows)]
+    external_form: Option<import::Form>,
     primary: bool,
     candidate: Option<Arc<Revocation>>,
     exported: bool,
@@ -70,14 +70,16 @@ fn revocation_requires_a_distinct_device_under_the_active_primary() {
     assert!(check_target(&local, &remote).is_ok());
     assert!(check_target(&local, &local).is_err());
     assert!(check_target(&local, &make(4, 3)).is_err());
-    assert!(check_target(
-        &local,
-        &profile::Profile {
-            spki: local.spki.clone(),
-            ..make(1, 5)
-        }
-    )
-    .is_err());
+    assert!(
+        check_target(
+            &local,
+            &profile::Profile {
+                spki: local.spki.clone(),
+                ..make(1, 5)
+            }
+        )
+        .is_err()
+    );
     remote.state = State::Revoked;
     assert!(check_target(&local, &remote).is_err());
     local.state = State::Expired;
@@ -85,43 +87,25 @@ fn revocation_requires_a_distinct_device_under_the_active_primary() {
 }
 
 #[cfg(windows)]
+mod import;
+#[cfg(windows)]
 mod join;
 
 #[cfg(windows)]
-fn unlock_admin(
-    provider: &OpenPgpProvider,
-) -> io::Result<(
-    nekodrop_openpgp_account::admin::AdminVault,
-    nekodrop_openpgp_account::admin::AdminKey,
-)> {
-    use base64::{engine::general_purpose::STANDARD, Engine};
-    use nekodrop_openpgp_account::admin::{AdminKey, AdminVault};
-    use zeroize::Zeroizing;
+fn primary_signer(provider: &OpenPgpProvider) -> io::Result<primary::PrimarySigner> {
     let invalid = || io::Error::from(io::ErrorKind::InvalidData);
-    let mut sealed = String::new();
-    fs::File::open(provider.0.join("admin.dpapi"))?
-        .take(8193)
-        .read_to_string(&mut sealed)?;
-    if sealed.len() > 8192 {
-        return Err(invalid());
+    if provider.is_external()? {
+        return Err(io::ErrorKind::PermissionDenied.into());
     }
-    let secret =
-        Zeroizing::new(nekodrop_win_platform::dpapi::unprotect(&sealed).ok_or_else(invalid)?);
-    let mut raw = Zeroizing::new([0u8; 32]);
-    if STANDARD
-        .decode_slice(secret.as_bytes(), &mut raw[..])
-        .map_err(|_| invalid())?
-        != 32
-    {
-        return Err(invalid());
-    }
-    let admin = AdminKey::from_store(raw);
-    let mut bytes = Zeroizing::new(Vec::new());
-    fs::File::open(provider.0.join("admin.pgp"))?
+    let mut cert = Vec::new();
+    fs::File::open(provider.0.join("public.pgp"))?
         .take(65537)
-        .read_to_end(&mut bytes)?;
-    let vault = AdminVault::from_encrypted(bytes).map_err(|_| invalid())?;
-    Ok((vault, admin))
+        .read_to_end(&mut cert)?;
+    let mut id = Vec::new();
+    fs::File::open(provider.0.join("primary.ref"))?
+        .take(129)
+        .read_to_end(&mut id)?;
+    primary::open_tpm_primary_signer(&cert, &id).map_err(|_| invalid())
 }
 
 #[cfg(windows)]
@@ -129,13 +113,12 @@ fn sign_revocation(provider: &OpenPgpProvider, candidate: &Revocation) -> io::Re
     let invalid = || io::Error::from(io::ErrorKind::InvalidData);
     let local = provider.read_public()?.ok_or_else(invalid)?;
     check_target(&local, &candidate.target)?;
-    let (vault, admin) = unlock_admin(provider)?;
-    profile::revoke(
+    let signer = primary_signer(provider)?;
+    primary::revoke_device(
         &candidate.bytes,
         &local.primary_fp,
         &candidate.target.device_fp,
-        &vault,
-        &admin,
+        &signer,
     )
     .map_err(|_| invalid())
 }
@@ -157,6 +140,11 @@ impl OpenPgpProvider {
         Ok(Self(AppPaths::data_dir()?.join("openpgp-v1")))
     }
 
+    #[cfg(windows)]
+    fn is_external(&self) -> io::Result<bool> {
+        nekodrop_openpgp_account::external::has_local_markers(&self.0)
+    }
+
     fn read_public(&self) -> io::Result<Option<profile::Profile>> {
         if !self.0.try_exists()? {
             return Ok(None);
@@ -175,6 +163,24 @@ impl OpenPgpProvider {
 
 impl AccountProvider for OpenPgpProvider {
     fn status(&self) -> AccountStatus {
+        #[cfg(windows)]
+        if !matches!(self.is_external(), Ok(false)) {
+            let (source, display_account, expires_epoch) = match import::status(&self.0) {
+                Ok((account, State::Active { until })) => {
+                    ("pgp.external", account, Some(i64::from(until)))
+                }
+                Ok((account, State::Revoked)) => ("pgp.revoked", account, None),
+                _ => ("pgp.invalid", String::new(), None),
+            };
+            return AccountStatus {
+                namespace: Namespace::OpenPgp,
+                present: !display_account.is_empty(),
+                display_account,
+                source: source.to_owned(),
+                expires_epoch,
+                contact_count: 0,
+            };
+        }
         let result = self.read_public();
         let (source, expires_epoch) = match result.as_ref().map(|p| p.as_ref().map(|v| v.state)) {
             Ok(None) => ("pgp.absent", None),
@@ -195,98 +201,60 @@ impl AccountProvider for OpenPgpProvider {
     }
 }
 
-fn save_backup(folder: &Path, data: &[u8]) -> io::Result<()> {
-    let mut file = tempfile::NamedTempFile::new_in(folder)?;
-    file.write_all(data)?;
-    file.as_file().sync_all()?;
-    let mut stored = file
-        .persist_noclobber(folder.join("nekodrop-recovery.pgp"))
-        .map_err(|e| e.error)?;
-    use std::io::Seek;
-    stored.rewind()?;
-    let mut check = zeroize::Zeroizing::new(Vec::new());
-    stored.take(data.len() as u64 + 1).read_to_end(&mut check)?;
-    if check.as_slice() != data {
-        return Err(io::ErrorKind::InvalidData.into());
-    }
-    Ok(())
-}
-
 #[cfg(windows)]
-fn provision(path: &Path, code: &RecoveryCode, expected: Option<&str>) -> io::Result<()> {
-    use base64::{engine::general_purpose::STANDARD, Engine};
+fn provision() -> io::Result<()> {
     use nekodrop_core::identity::lock_to_current_user;
-    use nekodrop_openpgp_account::{
-        admin::{create_primary, AdminKey},
-        windows::Pending,
-    };
-    use zeroize::Zeroizing;
+    use nekodrop_openpgp_account::windows::Pending;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
     let target = OpenPgpProvider::enabled()?.0;
-    if target.try_exists()?
-        || (expected.is_none() && path.join("nekodrop-recovery.pgp").try_exists()?)
-    {
+    if target.try_exists()? {
         return Err(io::ErrorKind::AlreadyExists.into());
     }
     let staging = tempfile::tempdir_in(target.parent().ok_or(io::ErrorKind::InvalidInput)?)?;
-    let admin = AdminKey::generate();
-    let sealed = admin.protect_with(|raw| {
-        let secret = Zeroizing::new(STANDARD.encode(raw));
-        nekodrop_win_platform::dpapi::protect(&secret)
-    })?;
-    let (enrollment, vault) = if let Some(fp) = expected {
-        let mut bytes = Zeroizing::new(Vec::new());
-        fs::File::open(path)?.take(65537).read_to_end(&mut bytes)?;
-        nekodrop_openpgp_account::admin::restore_primary(&bytes, fp, code, &admin)
-    } else {
-        create_primary(code, &admin)
+    let (primary_id, primary_created, primary_cert, signer) =
+        primary::create_tpm_primary_certificate().map_err(|_| io::Error::other("primary"))?;
+    let primary_ref = primary_id.as_str().as_bytes().to_vec();
+    let result = (|| -> io::Result<()> {
+        let pending = Pending::begin()?;
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_err(|_| io::Error::other("time"))?
+            .as_secs() as u32;
+        let until = now
+            .checked_add(365 * 86400)
+            .ok_or_else(|| io::Error::other("time"))?;
+        let public = primary::bind_device(&primary_cert, pending.public_key(), &signer, until)
+            .map_err(|_| io::Error::other("binding"))?;
+        let approved = pending.public_key().clone();
+        pending.commit(&approved, |reference| {
+            drop(reference.open(&approved)?);
+            let save = |name: &str, data: &[u8]| -> io::Result<()> {
+                let path = staging.path().join(name);
+                let mut f = fs::File::create_new(&path)?;
+                lock_to_current_user(&path)?;
+                f.write_all(data)?;
+                f.sync_all()
+            };
+            save("public.pgp", &public)?;
+            save("primary.ref", &primary_ref)?;
+            save("primary.created", &primary_created.to_be_bytes())?;
+            save("device.ref", reference.id.as_str().as_bytes())?;
+            save("device.created", &reference.created.as_secs().to_be_bytes())?;
+            if OpenPgpProvider::enabled()?.0 != target {
+                return Err(io::ErrorKind::PermissionDenied.into());
+            }
+            fs::rename(staging.path(), &target)
+        })?;
+        Ok(())
+    })();
+    if result.is_err() {
+        let _ = primary::delete_tpm_primary(&primary_ref);
     }
-    .map_err(|_| io::Error::other("enrollment"))?;
-    let recovered = nekodrop_openpgp_account::check_recovery(
-        &enrollment.recovery,
-        &enrollment.fingerprint,
-        code,
-    )
-    .map_err(|_| io::Error::other("backup verification"))?;
-    if recovered != enrollment.certificate {
-        return Err(io::ErrorKind::InvalidData.into());
-    }
-    let pending = Pending::begin()?;
-    let public = profile::bind_local(&enrollment, &vault, &admin, &pending)
-        .map_err(|_| io::Error::other("binding"))?;
-    drop(admin);
-    let approved = pending.public_key().clone();
-    pending.commit(&approved, |reference| {
-        // Check the persisted-key path, not just the provisional public key.
-        drop(reference.open(&approved)?);
-        let save = |name: &str, data: &[u8]| -> io::Result<()> {
-            let path = staging.path().join(name);
-            let mut f = fs::File::create_new(&path)?;
-            lock_to_current_user(&path)?;
-            f.write_all(data)?;
-            f.sync_all()
-        };
-        save("public.pgp", &public)?;
-        save("admin.pgp", vault.encrypted())?;
-        save("admin.dpapi", sealed.as_bytes())?;
-        save("device.ref", reference.id.as_str().as_bytes())?;
-        save("device.created", &reference.created.as_secs().to_be_bytes())?;
-        if OpenPgpProvider::enabled()?.0 != target {
-            return Err(io::ErrorKind::PermissionDenied.into());
-        }
-        if expected.is_none() {
-            save_backup(path, &enrollment.recovery)?;
-        } else {
-            // No local contacts or revocation history were recovered.
-            save("needs-history-sync", b"1")?;
-        }
-        // Windows refuses to replace an existing directory. If publication fails,
-        // retain the encrypted backup and roll back the provisional PCP key.
-        fs::rename(staging.path(), &target)
-    })?;
-    Ok(())
+    result
 }
 #[cfg(not(windows))]
-fn provision(_: &Path, _: &RecoveryCode, _: Option<&str>) -> io::Result<()> {
+fn provision() -> io::Result<()> {
     Err(io::ErrorKind::Unsupported.into())
 }
 
@@ -308,11 +276,12 @@ impl Ui {
             .unwrap_or(false)
             || self.demo
         {
-            panel.code = None;
-            panel.restore = None;
             #[cfg(windows)]
             {
                 panel.join = join::Flow::default();
+                if let Some(form) = panel.external_form.take() {
+                    form.clear(cx);
+                }
             }
             panel.failed = false;
             return;
@@ -322,7 +291,18 @@ impl Ui {
                 .map(|p| {
                     (
                         Arc::new(p.status()),
-                        p.0.join("admin.pgp").is_file() && p.0.join("admin.dpapi").is_file(),
+                        p.0.join("primary.ref").is_file()
+                            && p.0.join("primary.created").is_file()
+                            && {
+                                #[cfg(windows)]
+                                {
+                                    matches!(p.is_external(), Ok(false))
+                                }
+                                #[cfg(not(windows))]
+                                {
+                                    false
+                                }
+                            },
                     )
                 })
                 .map_err(|_| ())
@@ -333,11 +313,7 @@ impl Ui {
                 if ui.prefs.pgp.revision == revision {
                     ui.prefs.pgp.primary = matches!(&result, Ok((_, true)));
                     let status = result.map(|(status, _)| status);
-                    if !matches!(&status, Ok(s) if s.source == "pgp.absent") {
-                        ui.prefs.pgp.code = None;
-                        ui.prefs.pgp.restore = None;
-                    }
-                    if matches!(&status, Ok(s) if s.source == "pgp.bound") {
+                    if matches!(&status, Ok(s) if matches!(s.source.as_str(), "pgp.bound" | "pgp.external")) {
                         ui.prefs.pgp.contact = Some(input::Edit::make(cx, String::new(), false));
                     }
                     ui.prefs.pgp.current = Some(status);
@@ -348,51 +324,15 @@ impl Ui {
         .detach();
     }
 
-    fn create_pgp(&mut self, folder: &Path, cx: &mut Context<Self>) {
+    fn create_pgp(&mut self, cx: &mut Context<Self>) {
         if self.prefs.busy || self.demo {
             return;
         }
-        let (code, expected) = if let Some([fingerprint, password]) = self.prefs.pgp.restore.take()
-        {
-            let fp = fingerprint
-                .read(cx)
-                .text
-                .split_whitespace()
-                .collect::<String>()
-                .to_ascii_uppercase();
-            let raw = zeroize::Zeroizing::new(
-                password
-                    .read(cx)
-                    .text
-                    .split_whitespace()
-                    .collect::<String>(),
-            );
-            password.update(cx, |edit, cx| {
-                use zeroize::Zeroize;
-                edit.text.zeroize();
-                edit.init(cx, String::new());
-                edit.secret = true;
-                cx.notify();
-            });
-            let Some(code) = RecoveryCode::parse(&raw)
-                .filter(|_| fp.len() == 64 && fp.bytes().all(|b| b.is_ascii_hexdigit()))
-            else {
-                self.prefs.pgp.failed = true;
-                cx.notify();
-                return;
-            };
-            (Arc::new(code), Some(fp))
-        } else if let Some(code) = self.prefs.pgp.code.take() {
-            (code, None)
-        } else {
-            return;
-        };
-        let folder = folder.to_owned();
         self.prefs.busy = true;
         cx.notify();
         let job = cx
             .background_executor()
-            .spawn(async move { provision(&folder, &code, expected.as_deref()).is_ok() });
+            .spawn(async move { provision().is_ok() });
         cx.spawn(async move |weak, cx| {
             let ok = job.await;
             let _ = weak.update(cx, |ui, cx| {
@@ -516,14 +456,21 @@ impl Ui {
         cx.notify();
         let job = cx.background_executor().spawn(async move {
             let provider = OpenPgpProvider::enabled()?;
-            let local = provider.read_public()?.ok_or(io::ErrorKind::NotFound)?;
-            if local.account != owner || !matches!(local.state, State::Active { .. }) {
+            use nekodrop_openpgp_account::fingerprint::Fingerprint;
+            let local = provider.status();
+            if local.display_account != owner
+                || !matches!(local.source.as_str(), "pgp.bound" | "pgp.external")
+            {
                 return Err(io::ErrorKind::InvalidData.into());
             }
-            contacts::set(
+            let parse = |s: &str| {
+                s.parse::<Fingerprint>()
+                    .map_err(|_| io::ErrorKind::InvalidInput)
+            };
+            contacts::set_raw(
                 &provider.0,
-                &local.primary_fp,
-                &contacts::parse(&text)?,
+                parse(&owner)?.as_bytes(),
+                parse(&text)?.as_bytes(),
                 trust,
             )
         });
@@ -577,8 +524,7 @@ impl Ui {
         };
         #[cfg(windows)]
         if panel.candidate.is_none()
-            && panel.code.is_none()
-            && panel.restore.is_none()
+            && panel.external_form.is_none()
             && self.join_rows(group, status, cx)
         {
             return;
@@ -613,6 +559,8 @@ impl Ui {
                     cx,
                     |ui, _, cx| ui.set_contact(true, cx),
                 ));
+            }
+            if panel.contact.is_some() && status.source == "pgp.bound" {
                 let y = group.row(
                     cx,
                     L::t("pgp.revocations"),
@@ -742,93 +690,20 @@ impl Ui {
             group.row(cx, L::t("prefs.working"), String::new(), 0., true);
             return;
         }
-        if let Some(fields) = &panel.restore {
-            group.row(cx, L::t("pgp.restore"), L::t("pgp.restoreHint"), 0., true);
-            for (field, label) in fields.iter().zip(["pgp.fingerprint", "pgp.password"]) {
-                let y = group.row(cx, L::t(label), String::new(), 320., true);
-                group.child(at(202., y - 16., 320., 32.).child(field.clone()));
-            }
-            let y = group.row(cx, L::t("pgp.file"), String::new(), 258., true);
-            group.child(click(
-                button(264., y - 15., 96., 30., L::t("pgp.cancel"), false),
-                1874,
-                cx,
-                |ui, _, cx| {
-                    ui.prefs.pgp.restore = None;
-                    cx.notify();
-                },
-            ));
-            group.child(click(
-                button(370., y - 15., 152., 30., L::t("pgp.choose"), true),
-                1875,
-                cx,
-                |_, w, cx| {
-                    pick_path(
-                        w,
-                        cx,
-                        rfd::AsyncFileDialog::new().add_filter("OpenPGP", &["pgp"]),
-                        false,
-                        |ui, path, cx| ui.create_pgp(path, cx),
-                    );
-                },
-            ));
-        } else if let Some(code) = &panel.code {
-            let text = code
-                .reveal()
-                .as_bytes()
-                .chunks(8)
-                .map(|s| std::str::from_utf8(s).unwrap())
-                .collect::<Vec<_>>()
-                .join(" ");
-            group.row(cx, L::t("pgp.code"), text, 0., true);
-            let y = group.row(cx, L::t("pgp.backup"), L::t("pgp.backupHint"), 144., true);
-            group.child(click(
-                button(378., y - 15., 144., 30., L::t("pgp.save"), true),
-                1871,
-                cx,
-                |_, w, cx| {
-                    pick_path(w, cx, rfd::AsyncFileDialog::new(), true, |ui, path, cx| {
-                        ui.create_pgp(path, cx)
-                    });
-                },
-            ));
-            let y = group.row(cx, L::t("pgp.discard"), String::new(), 110., true);
-            group.child(click(
-                button(412., y - 15., 110., 30., L::t("pgp.cancel"), false),
-                1872,
-                cx,
-                |ui, _, cx| {
-                    ui.prefs.pgp.code = None;
-                    cx.notify();
-                },
-            ));
-        } else {
-            let y = group.row(cx, L::t("pgp.absent"), L::t("pgp.createHint"), 122., true);
-            group.child(click(
-                button(400., y - 15., 122., 30., L::t("pgp.create"), true),
-                1870,
-                cx,
-                |ui, _, cx| {
-                    ui.prefs.pgp.failed = false;
-                    ui.prefs.pgp.code = Some(Arc::new(RecoveryCode::generate()));
-                    cx.notify();
-                },
-            ));
-            let y = group.row(cx, L::t("pgp.file"), L::t("pgp.restoreHint"), 122., true);
-            group.child(click(
-                button(400., y - 15., 122., 30., L::t("pgp.restore"), true),
-                1873,
-                cx,
-                |ui, _, cx| {
-                    ui.prefs.pgp.failed = false;
-                    ui.prefs.pgp.restore = Some([
-                        input::Edit::make(cx, String::new(), false),
-                        input::Edit::make(cx, String::new(), true),
-                    ]);
-                    cx.notify();
-                },
-            ));
+        #[cfg(windows)]
+        if self.external_import_rows(group, cx) {
+            return;
         }
+        let y = group.row(cx, L::t("pgp.absent"), L::t("pgp.createHint"), 122., true);
+        group.child(click(
+            button(400., y - 15., 122., 30., L::t("pgp.create"), true),
+            1870,
+            cx,
+            |ui, _, cx| {
+                ui.prefs.pgp.failed = false;
+                ui.create_pgp(cx);
+            },
+        ));
     }
 }
 
@@ -845,13 +720,18 @@ fn damaged_account_is_not_a_new_enrollment_slot() {
     assert!(!status.present && status.display_account.is_empty());
 }
 
+#[cfg(windows)]
 #[::core::prelude::v1::test]
-fn backup_never_overwrites_an_existing_file() {
+fn partial_external_profile_never_grants_management() {
     let dir = tempfile::tempdir().unwrap();
-    save_backup(dir.path(), b"first").unwrap();
-    assert!(save_backup(dir.path(), b"second").is_err());
+    let provider = OpenPgpProvider(dir.path().to_owned());
+    fs::write(dir.path().join("external.owner"), [7; 20]).unwrap();
+    assert!(provider.is_external().unwrap());
+    assert_eq!(provider.status().source, "pgp.invalid");
+    fs::write(dir.path().join("primary.ref"), b"unused").unwrap();
     assert_eq!(
-        fs::read(dir.path().join("nekodrop-recovery.pgp")).unwrap(),
-        b"first"
+        primary_signer(&provider).err().unwrap().kind(),
+        io::ErrorKind::PermissionDenied
     );
+    assert_eq!(provider.status().source, "pgp.invalid");
 }

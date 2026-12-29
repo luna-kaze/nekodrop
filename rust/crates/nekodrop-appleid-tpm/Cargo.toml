@@ -15,3 +15,5 @@ spki = "0.7"
 rustls-cng = { version = "0.8", default-features = false }
 purecrypto-tpm = { version = "0.1", default-features = false }
 windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_Security_Cryptography", "Win32_System_TpmBaseServices"] }
+aes = "0.9"
+cfb-mode = "0.9"

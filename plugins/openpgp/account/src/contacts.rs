@@ -19,21 +19,37 @@ pub fn parse(text: &str) -> io::Result<[u8; 32]> {
     }
     Ok(bytes)
 }
-fn path(root: &Path, owner: &[u8; 32], peer: &[u8; 32]) -> PathBuf {
+fn path(root: &Path, owner: &[u8], peer: &[u8]) -> PathBuf {
     root.join("contacts-v1")
         .join(hex::encode(owner))
         .join(hex::encode(peer))
 }
 pub fn verified(root: &Path, owner: &[u8; 32], peer: &[u8; 32]) -> bool {
+    verified_raw(root, owner, peer)
+}
+pub fn verified_raw(root: &Path, owner: &[u8], peer: &[u8]) -> bool {
+    if (owner.len() != 20 && owner.len() != 32)
+        || (peer.len() != 20 && peer.len() != 32)
+        || owner == peer
+        || peer.iter().all(|&b| b == 0)
+    {
+        return false;
+    }
     let mut data = Vec::new();
     fs::File::open(path(root, owner, peer))
         .and_then(|f| f.take(33).read_to_end(&mut data))
         .is_ok()
         && data.as_slice() == peer
-        && owner != peer
 }
 pub fn set(root: &Path, owner: &[u8; 32], peer: &[u8; 32], trust: bool) -> io::Result<()> {
-    if peer == owner || *peer == [0; 32] {
+    set_raw(root, owner, peer, trust)
+}
+pub fn set_raw(root: &Path, owner: &[u8], peer: &[u8], trust: bool) -> io::Result<()> {
+    if (owner.len() != 20 && owner.len() != 32)
+        || (peer.len() != 20 && peer.len() != 32)
+        || owner == peer
+        || peer.iter().all(|&b| b == 0)
+    {
         return Err(io::ErrorKind::InvalidInput.into());
     }
     let file = path(root, owner, peer);

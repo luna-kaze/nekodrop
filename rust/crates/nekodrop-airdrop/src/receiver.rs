@@ -4,13 +4,13 @@
 //! directly to the destination folder without temporary archive files.
 
 use crate::beacon::Beacon;
+use crate::common::{names, store};
 use crate::engine::{Accepted, Announced, Events, Incoming, Settings, ASK_LONGEST};
 use crate::extract::{Budget, Extractor, StoreError, MAX_ARCHIVE_MEMBERS};
 use crate::http::{self, BodyError, Conn, Framing, Head, MAX_CHUNK_LINE_BYTES};
-use crate::zip;
 use crate::identity;
 use crate::mdns;
-use crate::common::{names, store};
+use crate::zip;
 use plist::Value as PlistValue;
 use regex::Regex;
 use socket2::{Domain, Protocol, SockRef, Socket, Type};
@@ -101,12 +101,17 @@ fn upload_slots() -> &'static Arc<Semaphore> {
 }
 
 pub fn spare_ports() -> Vec<u16> {
-    (8771..8780).chain(18771..18780).chain(28771..28780).collect()
+    (8771..8780)
+        .chain(18771..18780)
+        .chain(28771..28780)
+        .collect()
 }
 
 pub fn valid_name(name: &str) -> Result<String, String> {
     if name.is_empty() || names::has_unsafe_char(name) || name.chars().count() > MAX_NAME_CHARS {
-        return Err(format!("1-{MAX_NAME_CHARS} characters, no path separators or control characters"));
+        return Err(format!(
+            "1-{MAX_NAME_CHARS} characters, no path separators or control characters"
+        ));
     }
     Ok(name.to_string())
 }
@@ -161,7 +166,9 @@ pub fn valid_dir(raw: &str) -> Result<PathBuf, String> {
 
 pub fn is_web_link(item: &str) -> bool {
     let lower = item.to_ascii_lowercase();
-    if !(lower.starts_with("http://") || lower.starts_with("https://")) || store::link_breaking(item) {
+    if !(lower.starts_with("http://") || lower.starts_with("https://"))
+        || store::link_breaking(item)
+    {
         return false;
     }
     let rest = item.split_once("://").map(|x| x.1).unwrap_or("");
@@ -189,8 +196,10 @@ fn shared_items(ask: &plist::Dictionary, has_files: bool) -> (Vec<String>, Optio
             for (key, value) in dict {
                 let Some(s) = value.as_string() else { continue };
                 // Metadata such as a type identifier is not part of the payload.
-                if matches!(key.to_ascii_lowercase().as_str(), "text" | "title" | "string" | "public.plain-text")
-                    || contains_web_link(s)
+                if matches!(
+                    key.to_ascii_lowercase().as_str(),
+                    "text" | "title" | "string" | "public.plain-text"
+                ) || contains_web_link(s)
                 {
                     parts.push(s);
                 }
@@ -248,7 +257,9 @@ fn save_preview_icon(ask: &plist::Dictionary, key: &str) -> String {
         ".jpg"
     } else if icon.starts_with(b"\x89PNG\r\n\x1a\n") {
         ".png"
-    } else if icon.starts_with(b"\x00\x00\x00\x0cjP  ") || icon.starts_with(&[0xff, 0x4f, 0xff, 0x51]) {
+    } else if icon.starts_with(b"\x00\x00\x00\x0cjP  ")
+        || icon.starts_with(&[0xff, 0x4f, 0xff, 0x51])
+    {
         ".jp2"
     } else {
         return String::new();
@@ -259,27 +270,37 @@ fn save_preview_icon(ask: &plist::Dictionary, key: &str) -> String {
     }
     let clean = root.clone();
     tokio::task::spawn_blocking(move || {
-    if let Ok(entries) = std::fs::read_dir(&clean) {
-        let mut items: Vec<(std::time::SystemTime, PathBuf)> = entries
-            .filter_map(|e| e.ok())
-            .filter_map(|e| {
-                let p = e.path();
-                if !e.file_name().to_string_lossy().starts_with("ask-") || !e.file_type().ok()?.is_file() {
-                    return None;
-                }
-                let m = e.metadata().ok()?.modified().ok()?;
-                Some((m, p))
-            })
-            .collect();
-        items.sort_by_key(|item| std::cmp::Reverse(item.0));
-        for (_, stale) in items.into_iter().skip(24) {
-            let _ = std::fs::remove_file(stale);
+        if let Ok(entries) = std::fs::read_dir(&clean) {
+            let mut items: Vec<(std::time::SystemTime, PathBuf)> = entries
+                .filter_map(|e| e.ok())
+                .filter_map(|e| {
+                    let p = e.path();
+                    if !e.file_name().to_string_lossy().starts_with("ask-")
+                        || !e.file_type().ok()?.is_file()
+                    {
+                        return None;
+                    }
+                    let m = e.metadata().ok()?.modified().ok()?;
+                    Some((m, p))
+                })
+                .collect();
+            items.sort_by_key(|item| std::cmp::Reverse(item.0));
+            for (_, stale) in items.into_iter().skip(24) {
+                let _ = std::fs::remove_file(stale);
+            }
         }
-    }
     });
-    let out = root.join(format!("ask-{}-{}{}", names::safe_name(key, "icon"), uuid::Uuid::new_v4(), ext));
+    let out = root.join(format!(
+        "ask-{}-{}{}",
+        names::safe_name(key, "icon"),
+        uuid::Uuid::new_v4(),
+        ext
+    ));
     use std::io::Write;
-    if std::fs::File::create_new(&out).and_then(|mut f| f.write_all(icon)).is_ok() {
+    if std::fs::File::create_new(&out)
+        .and_then(|mut f| f.write_all(icon))
+        .is_ok()
+    {
         out.to_string_lossy().into_owned()
     } else {
         String::new()
@@ -299,17 +320,23 @@ pub fn tune_socket(sock: &TcpStream) {
     let _ = sock.set_nodelay(true);
     let r = SockRef::from(sock);
     use nekodrop_transfer::tuning;
-    let ceiling = if crate::control::pressure() { 2 * 1024 * 1024 } else { 8 * 1024 * 1024 };
-    let _ = r.set_recv_buffer_size(tuning::size("airdrop","tcpReceive").min(ceiling));
-    let _ = r.set_send_buffer_size(tuning::size("airdrop","tcpSend").min(ceiling));
-    if let (Ok(tx),Ok(rx))=(r.send_buffer_size(),r.recv_buffer_size()){
-        tuning::socket_observed(tx,rx);
+    let ceiling = if crate::control::pressure() {
+        2 * 1024 * 1024
+    } else {
+        8 * 1024 * 1024
+    };
+    let _ = r.set_recv_buffer_size(tuning::size("airdrop", "tcpReceive").min(ceiling));
+    let _ = r.set_send_buffer_size(tuning::size("airdrop", "tcpSend").min(ceiling));
+    if let (Ok(tx), Ok(rx)) = (r.send_buffer_size(), r.recv_buffer_size()) {
+        tuning::socket_observed(tx, rx);
     }
 }
 
 fn is_port_blocked(e: &io::Error) -> bool {
-    matches!(e.kind(), io::ErrorKind::AddrInUse | io::ErrorKind::PermissionDenied)
-        || matches!(e.raw_os_error(), Some(10013 | 10048))
+    matches!(
+        e.kind(),
+        io::ErrorKind::AddrInUse | io::ErrorKind::PermissionDenied
+    ) || matches!(e.raw_os_error(), Some(10013 | 10048))
 }
 
 fn bind_spare(preferred: u16) -> io::Result<(TcpListener, u16)> {
@@ -357,7 +384,13 @@ pub struct Receiving {
 }
 
 impl Receiving {
-    pub fn new(events: Arc<Events>, settings: Settings, incoming: Arc<Incoming>, tls: Arc<ServerConfig>, loopback: bool) -> Self {
+    pub fn new(
+        events: Arc<Events>,
+        settings: Settings,
+        incoming: Arc<Incoming>,
+        tls: Arc<ServerConfig>,
+        loopback: bool,
+    ) -> Self {
         Receiving {
             events,
             settings,
@@ -386,7 +419,9 @@ impl Receiving {
         if self.stop_tx.is_none() || index != self.index {
             return false;
         }
-        let Some(tx) = &self.address_tx else { return false };
+        let Some(tx) = &self.address_tx else {
+            return false;
+        };
         if tx.send(address).is_err() {
             return false;
         }
@@ -399,7 +434,10 @@ impl Receiving {
         let key = (on, reason.map(str::to_string));
         if self.said.as_ref() != Some(&key) {
             self.said = Some(key);
-            self.events.say("receiving", serde_json::json!({"on": on, "reason": reason, "port": port}));
+            self.events.say(
+                "receiving",
+                serde_json::json!({"on": on, "reason": reason, "port": port}),
+            );
         }
     }
 
@@ -416,7 +454,11 @@ impl Receiving {
             Ok(x) => x,
             Err(e) => {
                 let held = e.kind() == io::ErrorKind::AddrInUse || e.raw_os_error() == Some(10048);
-                let reason = if held { "port_held".to_string() } else { e.to_string() };
+                let reason = if held {
+                    "port_held".to_string()
+                } else {
+                    e.to_string()
+                };
                 self.say(false, Some(&reason), preferred_port);
                 return false;
             }
@@ -446,12 +488,20 @@ impl Receiving {
                     }
                 };
                 let SocketAddr::V6(v6) = peer else { continue };
-                let ok_scope = if loopback { v6.ip().is_loopback() } else { v6.scope_id() == index };
+                let ok_scope = if loopback {
+                    v6.ip().is_loopback()
+                } else {
+                    v6.scope_id() == index
+                };
                 if !ok_scope {
                     continue;
                 }
-                let Ok(session) = connections.clone().try_acquire_owned() else { continue };
-                let Ok(buffers) = crate::control::memory().try_acquire_many(2) else { continue };
+                let Ok(session) = connections.clone().try_acquire_owned() else {
+                    continue;
+                };
+                let Ok(buffers) = crate::control::memory().try_acquire_many(2) else {
+                    continue;
+                };
                 let peer_ip = v6.ip().to_string();
                 log::info!("connection from [{peer_ip}]:{}", v6.port());
                 tune_socket(&tcp);
@@ -524,8 +574,14 @@ impl Receiving {
         if let Some(tx) = self.stop_tx.take() {
             let _ = tx.send(true);
             self.address_tx = None;
-            for mut task in [self.announcer_task.take(), self.accept_task.take()].into_iter().flatten() {
-                if tokio::time::timeout(Duration::from_secs(2), &mut task).await.is_err() {
+            for mut task in [self.announcer_task.take(), self.accept_task.take()]
+                .into_iter()
+                .flatten()
+            {
+                if tokio::time::timeout(Duration::from_secs(2), &mut task)
+                    .await
+                    .is_err()
+                {
                     task.abort();
                     let _ = task.await;
                 }
@@ -612,13 +668,18 @@ async fn serve_tls(
         }
         match method {
             "HEAD" => {
-                let _ = conn.respond(200, &[("Content-Length", "0".into())], &[]).await;
+                let _ = conn
+                    .respond(200, &[("Content-Length", "0".into())], &[])
+                    .await;
             }
             "GET" => {
                 let _ = conn
                     .respond(
                         200,
-                        &[("Content-Type", "application/octet-stream".into()), ("Content-Length", "1".into())],
+                        &[
+                            ("Content-Type", "application/octet-stream".into()),
+                            ("Content-Length", "1".into()),
+                        ],
                         b"\n",
                     )
                     .await;
@@ -639,19 +700,34 @@ async fn serve_tls(
                 }
             }
             "POST" if path == "/Discover" || path == "/Ask" => {
-                if head.header("Expect").is_some_and(|v| v.eq_ignore_ascii_case("100-continue"))
-                    && (conn.write_all(b"HTTP/1.1 100 Continue\r\n\r\n").await.is_err() || conn.flush().await.is_err())
+                if head
+                    .header("Expect")
+                    .is_some_and(|v| v.eq_ignore_ascii_case("100-continue"))
+                    && (conn
+                        .write_all(b"HTTP/1.1 100 Continue\r\n\r\n")
+                        .await
+                        .is_err()
+                        || conn.flush().await.is_err())
                 {
                     break;
                 }
-                let body = match conn.read_small_body(&head, MAX_METADATA_BYTES, READ_IDLE_TIMEOUT).await {
+                let body = match conn
+                    .read_small_body(&head, MAX_METADATA_BYTES, READ_IDLE_TIMEOUT)
+                    .await
+                {
                     Ok(b) => b,
                     Err(e) => {
                         let _ = reject(&mut conn, path, e.status, &e.message).await;
                         break;
                     }
                 };
-                let certs = conn.io.get_ref().1.peer_certificates().unwrap_or_default().to_vec();
+                let certs = conn
+                    .io
+                    .get_ref()
+                    .1
+                    .peer_certificates()
+                    .unwrap_or_default()
+                    .to_vec();
                 let checked = tokio::task::spawn_blocking(move || {
                     let dict = plist::from_bytes::<PlistValue>(&body)
                         .ok()
@@ -673,17 +749,33 @@ async fn serve_tls(
                         )
                     };
                     (dict, result)
-                }).await;
+                })
+                .await;
                 let Ok((dict, Some(snapshot))) = checked else {
-                    let _ = reject(&mut conn, path, 401, "not one of the contacts (Contacts Only)").await;
+                    let _ = reject(
+                        &mut conn,
+                        path,
+                        401,
+                        "not one of the contacts (Contacts Only)",
+                    )
+                    .await;
                     break;
                 };
                 if path == "/Discover" {
-                    let sc = if snapshot.relationship.known() { 200 } else { 100 };
+                    let sc = if snapshot.relationship.known() {
+                        200
+                    } else {
+                        100
+                    };
                     let updates = if let Some(peer) = verified {
-                        let Ok(batch) = peer.sync(dict.get(identity::oti::REVOCATIONS), true).await else { break };
+                        let Ok(batch) = peer.sync(dict.get(identity::oti::REVOCATIONS), true).await
+                        else {
+                            break;
+                        };
                         batch
-                    } else { None };
+                    } else {
+                        None
+                    };
                     let reply = discovery_plist(&settings, Some(sc), snapshot.record, updates);
                     if answer(&mut conn, &reply, false).await.is_err() {
                         break;
@@ -694,10 +786,22 @@ async fn serve_tls(
                     // A successful /Discover confirms reachability, not a listening
                     // port or identity. Never use a sender-supplied destination.
                     if peer_addr.ip().is_unicast_link_local() {
-                        let _ = incoming.reverse_hint.send((peer_addr, std::time::Instant::now()));
+                        let _ = incoming
+                            .reverse_hint
+                            .send((peer_addr, std::time::Instant::now()));
                     }
                 } else {
-                    let keep = handle_ask(&mut conn, &dict, snapshot, &peer_ip, &mut accepted, &settings, &incoming, &mut stop_rx).await;
+                    let keep = handle_ask(
+                        &mut conn,
+                        &dict,
+                        snapshot,
+                        &peer_ip,
+                        &mut accepted,
+                        &settings,
+                        &incoming,
+                        &mut stop_rx,
+                    )
+                    .await;
                     if !keep {
                         break;
                     }
@@ -730,7 +834,10 @@ async fn reject<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin>(
     log::warn!("{path} rejected: {reason}");
     conn.respond(
         status,
-        &[("Content-Length", "0".into()), ("Connection", "close".into())],
+        &[
+            ("Content-Length", "0".into()),
+            ("Connection", "close".into()),
+        ],
         &[],
     )
     .await
@@ -751,18 +858,30 @@ async fn answer<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin>(
     conn.respond(200, &headers, body).await
 }
 
-fn identity_plist(settings: &Settings, status_code: Option<i64>, record: Option<Vec<u8>>) -> Vec<u8> {
+fn identity_plist(
+    settings: &Settings,
+    status_code: Option<i64>,
+    record: Option<Vec<u8>>,
+) -> Vec<u8> {
     discovery_plist(settings, status_code, record, None)
 }
 
-fn discovery_plist(settings: &Settings, status_code: Option<i64>, record: Option<Vec<u8>>, updates: Option<PlistValue>) -> Vec<u8> {
+fn discovery_plist(
+    settings: &Settings,
+    status_code: Option<i64>,
+    record: Option<Vec<u8>>,
+    updates: Option<PlistValue>,
+) -> Vec<u8> {
     let (name, model, media_mode) = {
         let s = settings.lock().unwrap_or_else(|e| e.into_inner());
         (s.name.clone(), s.model.clone(), s.media_mode)
     };
     let caps = media_mode.capabilities();
     let mut dict = plist::Dictionary::new();
-    dict.insert("ReceiverMediaCapabilities".into(), PlistValue::Data(caps.to_vec()));
+    dict.insert(
+        "ReceiverMediaCapabilities".into(),
+        PlistValue::Data(caps.to_vec()),
+    );
     dict.insert("ReceiverComputerName".into(), PlistValue::String(name));
     dict.insert("ReceiverModelName".into(), PlistValue::String(model));
     if let Some(rec) = record {
@@ -791,17 +910,30 @@ async fn handle_ask<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin>(
 ) -> bool {
     // Only replay the acknowledgement on this already-authorized TLS
     // stream, for an identical request with an explicit transaction ID.
-    if accepted_slot.as_ref().is_some_and(|p|
-        !p.uploading.load(Ordering::Acquire) && !p.cancelled.load(Ordering::Acquire)
-        && p.accepted_request.get() == Some(ask))
-    {
+    if accepted_slot.as_ref().is_some_and(|p| {
+        !p.uploading.load(Ordering::Acquire)
+            && !p.cancelled.load(Ordering::Acquire)
+            && p.accepted_request.get() == Some(ask)
+    }) {
         let reply = identity_plist(settings, None, snapshot.record);
         return answer(conn, &reply, false).await.is_ok();
     }
-    let items_len = ask.get("Items").and_then(|v| v.as_array()).map_or(0, |a| a.len());
-    let files_len = ask.get("Files").and_then(|v| v.as_array()).map_or(0, |a| a.len());
+    let items_len = ask
+        .get("Items")
+        .and_then(|v| v.as_array())
+        .map_or(0, |a| a.len());
+    let files_len = ask
+        .get("Files")
+        .and_then(|v| v.as_array())
+        .map_or(0, |a| a.len());
     if items_len.saturating_add(files_len) as u64 > MAX_ARCHIVE_MEMBERS {
-        let _ = reject(conn, "/Ask", 413, &format!("Ask exceeds {MAX_ARCHIVE_MEMBERS}-item limit")).await;
+        let _ = reject(
+            conn,
+            "/Ask",
+            413,
+            &format!("Ask exceeds {MAX_ARCHIVE_MEMBERS}-item limit"),
+        )
+        .await;
         return false;
     }
 
@@ -817,7 +949,11 @@ async fn handle_ask<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin>(
                         .get("FileSize")
                         .and_then(|v| v.as_signed_integer())
                         .and_then(|n| u64::try_from(n).ok());
-                    let kind = d.get("FileType").and_then(|v| v.as_string()).unwrap_or("").to_string();
+                    let kind = d
+                        .get("FileType")
+                        .and_then(|v| v.as_string())
+                        .unwrap_or("")
+                        .to_string();
                     Announced {
                         name: names::safe_name(raw_name, "file"),
                         size,
@@ -843,16 +979,26 @@ async fn handle_ask<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin>(
     }
     let relationship = snapshot.relationship;
     let tid = match ask.get("TransferID") {
-        Some(PlistValue::Dictionary(d)) => d.get("id").and_then(|v| v.as_string()).map(str::to_string),
+        Some(PlistValue::Dictionary(d)) => {
+            d.get("id").and_then(|v| v.as_string()).map(str::to_string)
+        }
         Some(PlistValue::String(s)) => Some(s.clone()),
         _ => None,
     }
     .unwrap_or_else(|| hex::encode(rand::random::<[u8; 4]>()));
-    let icon = if let Some(icon) = ask.get("FileIcon").and_then(|v| v.as_data()).filter(|i| i.len() <= MAX_PREVIEW_BYTES) {
+    let icon = if let Some(icon) = ask
+        .get("FileIcon")
+        .and_then(|v| v.as_data())
+        .filter(|i| i.len() <= MAX_PREVIEW_BYTES)
+    {
         let mut thumb = plist::Dictionary::new();
         thumb.insert("FileIcon".into(), PlistValue::Data(icon.to_vec()));
-        tokio::task::spawn_blocking(move || save_preview_icon(&thumb, &tid)).await.unwrap_or_default()
-    } else { String::new() };
+        tokio::task::spawn_blocking(move || save_preview_icon(&thumb, &tid))
+            .await
+            .unwrap_or_default()
+    } else {
+        String::new()
+    };
 
     let sender_val = ask
         .get("SenderComputerName")
@@ -872,7 +1018,7 @@ async fn handle_ask<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin>(
     }
     let sender_val = match relationship {
         identity::peer::Relationship::OpenPgp(fp) => {
-            serde_json::Value::String(format!("OpenPGP · {}", hex::encode_upper(fp)))
+            serde_json::Value::String(format!("OpenPGP · {}", identity::peer::fingerprint_hex(fp)))
         }
         _ => sender_val,
     };
@@ -929,7 +1075,8 @@ async fn handle_ask<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin>(
             (s.dest.clone(), s.max_receive_percent)
         };
         let total = *acc.total.lock().unwrap_or_else(|e| e.into_inner());
-        let admission = tokio::task::spawn_blocking(move || Lease::acquire(&dest, pct, total)).await;
+        let admission =
+            tokio::task::spawn_blocking(move || Lease::acquire(&dest, pct, total)).await;
         let lease = match admission {
             Ok(Ok(lease)) => lease,
             Ok(Err(UploadFail::Http(status, why))) => {
@@ -943,35 +1090,54 @@ async fn handle_ask<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin>(
             }
         };
         let mut place = acc.lease.lock().unwrap_or_else(|e| e.into_inner());
-        if acc.cancelled.load(Ordering::Acquire) { return false; }
+        if acc.cancelled.load(Ordering::Acquire) {
+            return false;
+        }
         *place = Some(lease);
     }
     let inline_stored = text.is_some() || !urls.is_empty();
     if inline_stored {
-        let dest = settings.lock().unwrap_or_else(|e| e.into_inner()).dest.clone();
-        if acc.cancelled.load(Ordering::Acquire) { return false; }
+        let dest = settings
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .dest
+            .clone();
+        if acc.cancelled.load(Ordering::Acquire) {
+            return false;
+        }
         let canceled = acc.clone();
         let job = tokio::task::spawn_blocking(move || {
             let mut stored: Vec<crate::extract::Stored> = Vec::new();
-            let results = text.iter().map(|s| store_shared_text(&dest, s))
+            let results = text
+                .iter()
+                .map(|s| store_shared_text(&dest, s))
                 .chain(urls.iter().map(|url| store::store_link(url, &dest)));
             for result in results {
                 match result {
                     Ok(name) => stored.push(crate::extract::Stored {
-                        name, live_photo: None, mtime: None, ctime: None, atime: None,
+                        name,
+                        live_photo: None,
+                        mtime: None,
+                        ctime: None,
+                        atime: None,
                     }),
                     Err(e) => {
-                        for item in stored { let _ = std::fs::remove_file(dest.join(item.name)); }
+                        for item in stored {
+                            let _ = std::fs::remove_file(dest.join(item.name));
+                        }
                         return Err(e);
                     }
                 }
                 if canceled.cancelled.load(Ordering::Acquire) {
-                    for item in stored { let _ = std::fs::remove_file(dest.join(item.name)); }
+                    for item in stored {
+                        let _ = std::fs::remove_file(dest.join(item.name));
+                    }
                     return Err(io::Error::from(io::ErrorKind::Interrupted));
                 }
             }
             Ok(stored)
-        }).await;
+        })
+        .await;
         let Ok(Ok(stored)) = job else {
             incoming.failed(&acc, "could not save shared item");
             let _ = reject(conn, "/Ask", 500, "could not save shared item").await;
@@ -981,13 +1147,19 @@ async fn handle_ask<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin>(
         acc.links_stored.store(true, Ordering::Release);
     }
 
-    if acc.cancelled.load(Ordering::Acquire) { return false; }
-    if ask.contains_key("TransferID") { let _ = acc.accepted_request.set(ask.clone()); }
+    if acc.cancelled.load(Ordering::Acquire) {
+        return false;
+    }
+    if ask.contains_key("TransferID") {
+        let _ = acc.accepted_request.set(ask.clone());
+    }
     let close_after = inline_stored && !has_upload;
     let reply = identity_plist(settings, None, snapshot.record);
     if answer(conn, &reply, close_after).await.is_err() {
         // Not yet in accepted_slot, so the connection's finalizer cannot do it.
-        if !inline_stored { incoming.ask_abandoned(&acc); }
+        if !inline_stored {
+            incoming.ask_abandoned(&acc);
+        }
         return false;
     }
     if close_after {
@@ -1027,7 +1199,13 @@ impl From<BodyError> for UploadFail {
     }
 }
 
-fn check_rate(started: Instant, transferred: u64, expected: Option<u64>, awaiting: impl FnOnce() -> String, chunks: u64) -> Result<(), UploadFail> {
+fn check_rate(
+    started: Instant,
+    transferred: u64,
+    expected: Option<u64>,
+    awaiting: impl FnOnce() -> String,
+    chunks: u64,
+) -> Result<(), UploadFail> {
     // Split the aggregate floor between simultaneous disk owners, not
     // between unbounded connections. Local disk waits are excluded below.
     let owners = (MAX_CONCURRENT_UPLOADS - upload_slots().available_permits()).max(1);
@@ -1091,7 +1269,13 @@ async fn handle_upload<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin>(
         .to_ascii_lowercase();
     let zipped = ctype == zip::CONTENT_TYPE;
     if !zipped && ctype != "application/x-dvzip" && ctype != "application/x-cpio" {
-        let _ = reject(conn, "/Upload", 415, &format!("unsupported Content-Type {ctype:?}")).await;
+        let _ = reject(
+            conn,
+            "/Upload",
+            415,
+            &format!("unsupported Content-Type {ctype:?}"),
+        )
+        .await;
         return false;
     }
     // The engine can accept an unsolicited upload when prompting is off.
@@ -1101,8 +1285,18 @@ async fn handle_upload<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin>(
         return false;
     }
     let tid = names::safe_name(head.header("TransferID").unwrap_or(""), "upload");
-    let Some(acc) = incoming.upload_started(accepted_slot.take(), announced_bytes(head), Some(peer_ip.to_string())) else {
-        let _ = reject(conn, "/Upload", DECLINED_STATUS, &format!("upload {tid} follows no accepted ask")).await;
+    let Some(acc) = incoming.upload_started(
+        accepted_slot.take(),
+        announced_bytes(head),
+        Some(peer_ip.to_string()),
+    ) else {
+        let _ = reject(
+            conn,
+            "/Upload",
+            DECLINED_STATUS,
+            &format!("upload {tid} follows no accepted ask"),
+        )
+        .await;
         return false;
     };
 
@@ -1119,7 +1313,8 @@ async fn handle_upload<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin>(
         };
         let budget = lease.refresh(max_pct, announced)?;
         Ok::<_, UploadFail>((lease, budget))
-    }).await;
+    })
+    .await;
     let (lease, budget) = match prepared {
         Ok(Ok(result)) => result,
         Ok(Err(UploadFail::Http(st, msg))) => {
@@ -1149,8 +1344,14 @@ async fn handle_upload<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin>(
         budget.free_bytes,
         budget.byte_limit
     );
-    if head.header("Expect").is_some_and(|v| v.eq_ignore_ascii_case("100-continue"))
-        && (conn.write_all(b"HTTP/1.1 100 Continue\r\n\r\n").await.is_err() || conn.flush().await.is_err())
+    if head
+        .header("Expect")
+        .is_some_and(|v| v.eq_ignore_ascii_case("100-continue"))
+        && (conn
+            .write_all(b"HTTP/1.1 100 Continue\r\n\r\n")
+            .await
+            .is_err()
+            || conn.flush().await.is_err())
     {
         incoming.failed(&acc, "connection closed before upload");
         return false;
@@ -1163,7 +1364,17 @@ async fn handle_upload<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin>(
     };
     let mut extractor = disk::Sink::new(archive, lease);
     let rx_start = Instant::now();
-    let stream_res = stream_upload(conn, framing, budget.byte_limit, &tid, &acc, incoming, &mut extractor, stop_rx).await;
+    let stream_res = stream_upload(
+        conn,
+        framing,
+        budget.byte_limit,
+        &tid,
+        &acc,
+        incoming,
+        &mut extractor,
+        stop_rx,
+    )
+    .await;
 
     let ended = match stream_res {
         Ok(e) => e,
@@ -1202,14 +1413,20 @@ async fn handle_upload<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin>(
     }
     // The archive has committed. Don't hold the peer's response behind
     // metadata serialization or a slow UI. Failed ACK != a failed save.
-    let acknowledged = tokio::time::timeout(Duration::from_secs(10),
-        conn.respond(200, &headers, &[])).await.is_ok_and(|r| r.is_ok());
+    let acknowledged =
+        tokio::time::timeout(Duration::from_secs(10), conn.respond(200, &headers, &[]))
+            .await
+            .is_ok_and(|r| r.is_ok());
     let ack_ms = (rx_start.elapsed() - finished).as_millis();
     incoming.stored(&acc, &stored);
-    if !acknowledged { return false; }
+    if !acknowledged {
+        return false;
+    }
     log::info!(
         "AirDrop RX bytes={bytes} receive_ms={} finish_ms={} ack_ms={} receive_MiB_s={:.1}",
-        received.as_millis(), (finished - received).as_millis(), ack_ms,
+        received.as_millis(),
+        (finished - received).as_millis(),
+        ack_ms,
         bytes as f64 / 1048576.0 / received.as_secs_f64().max(0.000001)
     );
     ended
@@ -1250,7 +1467,9 @@ async fn stream_upload<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin>(
             let mut left = expected;
             while left > 0 {
                 if conn.buffered().is_empty() {
-                    let (read, complete, idle) = extractor.boundary(conn, END_MARKER_WAIT, incoming, acc, stop_rx).await?;
+                    let (read, complete, idle) = extractor
+                        .boundary(conn, END_MARKER_WAIT, incoming, acc, stop_rx)
+                        .await?;
                     match read {
                         Ok(0) => {
                             if complete {
@@ -1260,7 +1479,9 @@ async fn stream_upload<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin>(
                             return Err(UploadFail::Http(400, "truncated request body".into()));
                         }
                         Ok(_) => {}
-                        Err(e) if e.kind() == io::ErrorKind::Interrupted => return Err(UploadFail::Cancelled),
+                        Err(e) if e.kind() == io::ErrorKind::Interrupted => {
+                            return Err(UploadFail::Cancelled)
+                        }
                         Err(e) if e.kind() == io::ErrorKind::TimedOut => {
                             if complete {
                                 log::info!("upload {tid}: {transferred} bytes received, a complete archive with no end marker");
@@ -1268,7 +1489,17 @@ async fn stream_upload<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin>(
                             }
                             return Err(UploadFail::Http(
                                 408,
-                                format!("upload {tid}: {}", stall_report(started, idle, transferred, Some(expected), &format!("the last {left} of {expected} bytes"), 0)),
+                                format!(
+                                    "upload {tid}: {}",
+                                    stall_report(
+                                        started,
+                                        idle,
+                                        transferred,
+                                        Some(expected),
+                                        &format!("the last {left} of {expected} bytes"),
+                                        0
+                                    )
+                                ),
                             ));
                         }
                         Err(e) => return Err(UploadFail::Http(400, e.to_string())),
@@ -1276,8 +1507,16 @@ async fn stream_upload<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin>(
                 }
                 let take = (left as usize).min(conn.buffered().len());
                 transferred += take as u64;
-                check_rate(extractor.network_start(started), transferred, Some(expected), || format!("the last {left} of {expected} bytes"), 0)?;
-                extractor.feed(&conn.buffered()[..take], incoming, acc).await?;
+                check_rate(
+                    extractor.network_start(started),
+                    transferred,
+                    Some(expected),
+                    || format!("the last {left} of {expected} bytes"),
+                    0,
+                )?;
+                extractor
+                    .feed(&conn.buffered()[..take], incoming, acc)
+                    .await?;
                 conn.consume(take);
                 left -= take as u64;
             }
@@ -1291,29 +1530,45 @@ async fn stream_upload<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin>(
                 let line = loop {
                     if let Some(i) = conn.buffered().iter().position(|&b| b == b'\n') {
                         if i + 1 > MAX_CHUNK_LINE_BYTES {
-                            return Err(UploadFail::Http(400, "invalid or overlong chunk-size line".into()));
+                            return Err(UploadFail::Http(
+                                400,
+                                "invalid or overlong chunk-size line".into(),
+                            ));
                         }
                         let line = conn.buffered()[..=i].to_vec();
                         conn.consume(i + 1);
                         break line;
                     }
                     if conn.buffered().len() > MAX_CHUNK_LINE_BYTES {
-                        return Err(UploadFail::Http(400, "invalid or overlong chunk-size line".into()));
+                        return Err(UploadFail::Http(
+                            400,
+                            "invalid or overlong chunk-size line".into(),
+                        ));
                     }
-                    let (read, complete, hdr_idle) = extractor.boundary(conn, COMPLETE_CHUNK_WAIT, incoming, acc, stop_rx).await?;
+                    let (read, complete, hdr_idle) = extractor
+                        .boundary(conn, COMPLETE_CHUNK_WAIT, incoming, acc, stop_rx)
+                        .await?;
                     match read {
                         Ok(0) => {
                             if !conn.buffered().is_empty() {
-                                return Err(UploadFail::Http(400, "invalid or overlong chunk-size line".into()));
+                                return Err(UploadFail::Http(
+                                    400,
+                                    "invalid or overlong chunk-size line".into(),
+                                ));
                             }
                             if wire_total > 0 {
                                 log::info!("chunked body ended without its closing chunk after {wire_total} bytes");
                                 return Ok(false);
                             }
-                            return Err(UploadFail::Http(400, "invalid or overlong chunk-size line".into()));
+                            return Err(UploadFail::Http(
+                                400,
+                                "invalid or overlong chunk-size line".into(),
+                            ));
                         }
                         Ok(_) => {}
-                        Err(e) if e.kind() == io::ErrorKind::Interrupted => return Err(UploadFail::Cancelled),
+                        Err(e) if e.kind() == io::ErrorKind::Interrupted => {
+                            return Err(UploadFail::Cancelled)
+                        }
                         Err(e) if e.kind() == io::ErrorKind::TimedOut => {
                             if complete {
                                 log::info!("upload {tid}: {transferred} bytes received, a complete archive with no end marker");
@@ -1321,14 +1576,30 @@ async fn stream_upload<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin>(
                             }
                             return Err(UploadFail::Http(
                                 408,
-                                format!("upload {tid}: {}", stall_report(started, hdr_idle, transferred, None, "a chunk header", chunks)),
+                                format!(
+                                    "upload {tid}: {}",
+                                    stall_report(
+                                        started,
+                                        hdr_idle,
+                                        transferred,
+                                        None,
+                                        "a chunk header",
+                                        chunks
+                                    )
+                                ),
                             ));
                         }
                         Err(e) => return Err(UploadFail::Http(400, e.to_string())),
                     }
                 };
                 transferred += line.len() as u64;
-                check_rate(extractor.network_start(started), transferred, None, || "a chunk header".into(), chunks)?;
+                check_rate(
+                    extractor.network_start(started),
+                    transferred,
+                    None,
+                    || "a chunk header".into(),
+                    chunks,
+                )?;
                 let size = http::chunk_size(&line)?;
                 if size == 0 {
                     tokio::select! {
@@ -1345,19 +1616,36 @@ async fn stream_upload<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin>(
                     return Ok(true);
                 }
                 if size > limit.saturating_sub(wire_total) {
-                    return Err(UploadFail::Http(413, format!("request body exceeds {limit}-byte limit")));
+                    return Err(UploadFail::Http(
+                        413,
+                        format!("request body exceeds {limit}-byte limit"),
+                    ));
                 }
                 let mut left = size;
                 while left > 0 {
                     if conn.buffered().is_empty() {
                         match fill_or_abort(conn, READ_IDLE_TIMEOUT, acc, stop_rx).await {
-                            Ok(0) => return Err(UploadFail::Http(400, "truncated chunk data".into())),
+                            Ok(0) => {
+                                return Err(UploadFail::Http(400, "truncated chunk data".into()))
+                            }
                             Ok(_) => {}
-                            Err(e) if e.kind() == io::ErrorKind::Interrupted => return Err(UploadFail::Cancelled),
+                            Err(e) if e.kind() == io::ErrorKind::Interrupted => {
+                                return Err(UploadFail::Cancelled)
+                            }
                             Err(e) if e.kind() == io::ErrorKind::TimedOut => {
                                 return Err(UploadFail::Http(
                                     408,
-                                    format!("upload {tid}: {}", stall_report(started, READ_IDLE_TIMEOUT, transferred, None, &format!("the last {left} of {size} bytes"), chunks)),
+                                    format!(
+                                        "upload {tid}: {}",
+                                        stall_report(
+                                            started,
+                                            READ_IDLE_TIMEOUT,
+                                            transferred,
+                                            None,
+                                            &format!("the last {left} of {size} bytes"),
+                                            chunks
+                                        )
+                                    ),
                                 ));
                             }
                             Err(e) => return Err(UploadFail::Http(400, e.to_string())),
@@ -1366,8 +1654,16 @@ async fn stream_upload<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin>(
                     let take = (left as usize).min(conn.buffered().len());
                     transferred += take as u64;
                     wire_total += take as u64;
-                    check_rate(extractor.network_start(started), transferred, None, || format!("the last {left} of {size} bytes"), chunks)?;
-                    extractor.feed(&conn.buffered()[..take], incoming, acc).await?;
+                    check_rate(
+                        extractor.network_start(started),
+                        transferred,
+                        None,
+                        || format!("the last {left} of {size} bytes"),
+                        chunks,
+                    )?;
+                    extractor
+                        .feed(&conn.buffered()[..take], incoming, acc)
+                        .await?;
                     conn.consume(take);
                     left -= take as u64;
                 }
@@ -1395,13 +1691,21 @@ mod tests {
         };
         let url = "https://example.org/a(b)";
         let link = PlistValue::String(url.into());
-        assert_eq!(classify(vec![link.clone(), link.clone()]), (vec![url.to_string()], None));
-        assert_eq!(classify(vec![PlistValue::String("标题".into()), link]),
-            (vec![], Some(format!("标题\n{url}"))));
+        assert_eq!(
+            classify(vec![link.clone(), link.clone()]),
+            (vec![url.to_string()], None)
+        );
+        assert_eq!(
+            classify(vec![PlistValue::String("标题".into()), link]),
+            (vec![], Some(format!("标题\n{url}")))
+        );
         let mut dict = plist::Dictionary::new();
         dict.insert("type".into(), PlistValue::String("public.text".into()));
         dict.insert("value".into(), PlistValue::String(format!("{url} 说明")));
-        assert_eq!(classify(vec![PlistValue::Dictionary(dict)]), (vec![], Some(format!("{url} 说明"))));
+        assert_eq!(
+            classify(vec![PlistValue::Dictionary(dict)]),
+            (vec![], Some(format!("{url} 说明")))
+        );
     }
 
     #[tokio::test]
@@ -1414,8 +1718,19 @@ mod tests {
         let mut ask = plist::Dictionary::new();
         ask.insert("TransferID".into(), PlistValue::String("test".into()));
         for _ in 0..2 {
-            assert!(handle_ask(&mut conn, &ask, identity::Snapshot::default(), "::1",
-                &mut slot, &inc.settings, &inc, &mut stop).await);
+            assert!(
+                handle_ask(
+                    &mut conn,
+                    &ask,
+                    identity::Snapshot::default(),
+                    "::1",
+                    &mut slot,
+                    &inc.settings,
+                    &inc,
+                    &mut stop
+                )
+                .await
+            );
         }
         let a = slot.unwrap();
         assert!(inc.cancel(&a.key));
@@ -1440,18 +1755,27 @@ mod tests {
             *byte = seed as u8;
         }
         std::fs::write(&src, &plain).unwrap();
-        for (flags, content, end) in [(0, "application/x-dvzip", true),
-                                      (4, "application/zip", true),
-                                      (0, "application/x-dvzip", false)] {
-            let mut wire = crate::sender::tests::fixture(src.to_string_lossy().into_owned(), flags).await;
-            if !end { wire.truncate(wire.len() - 5); }
+        for (flags, content, end) in [
+            (0, "application/x-dvzip", true),
+            (4, "application/zip", true),
+            (0, "application/x-dvzip", false),
+        ] {
+            let mut wire =
+                crate::sender::tests::fixture(src.to_string_lossy().into_owned(), flags).await;
+            if !end {
+                wire.truncate(wire.len() - 5);
+            }
             let (inc, _) = crate::engine::tests::incoming();
             inc.settings.lock().unwrap().dest = out.clone();
-            let head = Head { first: "POST".into(), second: "/Upload".into(), headers: vec![
-                ("Content-Type".into(), content.into()),
-                ("Transfer-Encoding".into(), "chunked".into()),
-                ("TotalBytes".into(), plain.len().to_string()),
-            ] };
+            let head = Head {
+                first: "POST".into(),
+                second: "/Upload".into(),
+                headers: vec![
+                    ("Content-Type".into(), content.into()),
+                    ("Transfer-Encoding".into(), "chunked".into()),
+                    ("TotalBytes".into(), plain.len().to_string()),
+                ],
+            };
             let (mut client, server) = tokio::io::duplex(4093);
             let (_tx, mut rx) = watch::channel(false);
             let peer = async move {
@@ -1462,11 +1786,23 @@ mod tests {
             };
             let server = async {
                 let mut conn = Conn::new(server);
-                let keep = handle_upload(&mut conn, &head, &mut None, "::1", &inc.settings, &inc, &mut rx).await;
+                let keep = handle_upload(
+                    &mut conn,
+                    &head,
+                    &mut None,
+                    "::1",
+                    &inc.settings,
+                    &inc,
+                    &mut rx,
+                )
+                .await;
                 assert_eq!(keep, end);
             };
-            tokio::time::timeout(Duration::from_secs(15), async { tokio::join!(peer, server); })
-                .await.unwrap();
+            tokio::time::timeout(Duration::from_secs(15), async {
+                tokio::join!(peer, server);
+            })
+            .await
+            .unwrap();
             assert!(!inc.busy());
             assert_eq!(std::fs::read(out.join("mixed.bin")).unwrap(), plain);
             std::fs::remove_file(out.join("mixed.bin")).unwrap();
@@ -1488,12 +1824,29 @@ mod tests {
             let (_tx, mut rx) = watch::channel(false);
             let mut slot = None;
             let mut ask = plist::Dictionary::new();
-            ask.insert("Items".into(), PlistValue::Array(vec![PlistValue::String(original.into())]));
-            assert!(!handle_ask(&mut Conn::new(server), &ask, identity::Snapshot::default(), "::1", &mut slot,
-                &inc.settings, &inc, &mut rx).await);
+            ask.insert(
+                "Items".into(),
+                PlistValue::Array(vec![PlistValue::String(original.into())]),
+            );
+            assert!(
+                !handle_ask(
+                    &mut Conn::new(server),
+                    &ask,
+                    identity::Snapshot::default(),
+                    "::1",
+                    &mut slot,
+                    &inc.settings,
+                    &inc,
+                    &mut rx
+                )
+                .await
+            );
             assert!(slot.is_none() && !inc.busy());
         }
-        let files: Vec<_> = std::fs::read_dir(&dir).unwrap().map(|e| e.unwrap().path()).collect();
+        let files: Vec<_> = std::fs::read_dir(&dir)
+            .unwrap()
+            .map(|e| e.unwrap().path())
+            .collect();
         assert_eq!(files.len(), 2);
         for path in files {
             assert_eq!(path.extension().unwrap(), "txt");
@@ -1506,14 +1859,29 @@ mod tests {
     #[tokio::test]
     async fn failed_inline_write_ends_offer_without_success() {
         let (inc, buf) = crate::engine::tests::incoming();
-        inc.settings.lock().unwrap().dest = std::env::temp_dir().join(format!("missing-{}", rand::random::<u64>()));
+        inc.settings.lock().unwrap().dest =
+            std::env::temp_dir().join(format!("missing-{}", rand::random::<u64>()));
         let (_client, server) = tokio::io::duplex(65536);
         let (_tx, mut rx) = watch::channel(false);
         let mut slot = None;
         let mut ask = plist::Dictionary::new();
-        ask.insert("Items".into(), PlistValue::Array(vec![PlistValue::String("see https://example.org/".into())]));
-        assert!(!handle_ask(&mut Conn::new(server), &ask, identity::Snapshot::default(), "::1", &mut slot,
-            &inc.settings, &inc, &mut rx).await);
+        ask.insert(
+            "Items".into(),
+            PlistValue::Array(vec![PlistValue::String("see https://example.org/".into())]),
+        );
+        assert!(
+            !handle_ask(
+                &mut Conn::new(server),
+                &ask,
+                identity::Snapshot::default(),
+                "::1",
+                &mut slot,
+                &inc.settings,
+                &inc,
+                &mut rx
+            )
+            .await
+        );
         assert!(slot.is_none() && !inc.busy());
         let events = String::from_utf8(buf.lock().unwrap().clone()).unwrap();
         assert!(events.contains("could not save shared item"));
@@ -1529,8 +1897,19 @@ mod tests {
         let (_tx, mut rx) = watch::channel(false);
         let mut slot = None;
         let mut conn = Conn::new(server);
-        assert!(!handle_ask(&mut conn, &plist::Dictionary::new(), identity::Snapshot::default(), "::1", &mut slot,
-            &inc.settings, &inc, &mut rx).await);
+        assert!(
+            !handle_ask(
+                &mut conn,
+                &plist::Dictionary::new(),
+                identity::Snapshot::default(),
+                "::1",
+                &mut slot,
+                &inc.settings,
+                &inc,
+                &mut rx
+            )
+            .await
+        );
         assert!(slot.is_none() && !inc.busy());
         assert_eq!(lost_reasons(&buf), ["connection lost before upload"]);
     }
@@ -1540,11 +1919,13 @@ mod tests {
         let v: serde_json::Value = serde_json::from_slice(MEDIA_CAPABILITIES_ORIGINAL).unwrap();
         assert_eq!(v["Version"], 3);
         assert!(v["Codecs"]["CodecSupport"]["VTCodecSupportDict"]["hvc1"].is_object());
-        assert!(v["ContainerFormats"]["public.heif-standard"]["HeifSubtypes"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|s| s == "public.heic"));
+        assert!(
+            v["ContainerFormats"]["public.heif-standard"]["HeifSubtypes"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|s| s == "public.heic")
+        );
         let plain: serde_json::Value = serde_json::from_slice(MEDIA_CAPABILITIES).unwrap();
         assert_eq!(plain, serde_json::json!({"Version": 1}));
     }
@@ -1558,7 +1939,8 @@ mod tests {
         assert_eq!(MediaMode::parse(""), MediaMode::Compatible);
         assert_eq!(MediaMode::parse("unknown"), MediaMode::Compatible);
 
-        let split: serde_json::Value = serde_json::from_slice(MediaMode::Split.capabilities()).unwrap();
+        let split: serde_json::Value =
+            serde_json::from_slice(MediaMode::Split.capabilities()).unwrap();
         assert_eq!(split["Version"], 3);
         assert_eq!(split["SupportsAdjustmentBaseResources"], true);
         assert!(split["Codecs"]["CodecSupport"]["VTCodecSupportDict"]["hvc1"].is_object());

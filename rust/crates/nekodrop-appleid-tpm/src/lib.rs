@@ -4,6 +4,8 @@
 pub mod envelope;
 
 #[cfg(windows)]
+pub mod external_tpm;
+#[cfg(windows)]
 pub mod sealing;
 #[cfg(windows)]
 pub mod signing;

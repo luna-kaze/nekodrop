@@ -1,0 +1,134 @@
+name: identity-test-package
+on:
+  workflow_dispatch:
+  push:
+    branches: [feat/identity-awdl]
+permissions:
+  contents: read
+jobs:
+  package:
+    runs-on: windows-2025
+    env:
+      CARGO_INCREMENTAL: '0'
+      CARGO_PROFILE_RELEASE_DEBUG: '0'
+      CARGO_PROFILE_RELEASE_CODEGEN_UNITS: '16'
+      CARGO_PROFILE_RELEASE_LTO: 'false'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Install Rust stable
+        shell: pwsh
+        run: |
+          rustup toolchain install stable --profile minimal `
+            --target x86_64-pc-windows-msvc
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          rustup default stable
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: rust
+          shared-key: identity-package
+          cache-bin: 'false'
+      - name: Build binaries and hardware test executable
+        shell: pwsh
+        run: |
+          $manifest = 'rust/Cargo.toml'
+          cargo build --manifest-path $manifest --release `
+            --locked -p nekodrop-gpui -p nekodrop-airdrop
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo test --manifest-path $manifest --locked `
+            -p nekodrop-airdrop --lib --no-run
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Run default regression tests
+        shell: pwsh
+        run: |
+          $manifest = 'rust/Cargo.toml'
+          $flags = @('--manifest-path', $manifest, '--locked', '-j', '5')
+          foreach ($pkg in @(
+            'nekodrop-appleid-tpm',
+            'nekodrop-gpui',
+            'nekodrop-airdrop'
+          )) {
+            if ($pkg -eq 'nekodrop-airdrop') {
+              cargo test @flags -p $pkg --lib
+            } else {
+              cargo test @flags -p $pkg
+            }
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+      - name: Assemble standalone test package
+        shell: pwsh
+        run: |
+          $pkg = 'identity-test-package'
+          New-Item -ItemType Directory -Force $pkg | Out-Null
+          $rel = 'rust/target/release'
+          Copy-Item "$rel/nekodrop-gpui.exe" `
+            "$pkg/nekodrop-gpui.exe" -Force
+          Copy-Item "$rel/nekodrop-airdrop.exe" `
+            "$pkg/nekodrop-airdrop.exe" -Force
+          $test = Get-ChildItem `
+            'rust/target/debug/deps/nekodrop_airdrop-*.exe' |
+            Sort-Object LastWriteTime -Descending |
+            Select-Object -First 1
+          if (-not $test) {
+            throw 'airdrop hardware test executable not found'
+          }
+          Copy-Item $test.FullName "$pkg/oti-test.exe" -Force
+          New-Item -ItemType Directory -Force `
+            "$pkg/profile/nekodrop" | Out-Null
+          $modules = '{"modules":["openpgp","radar"]}'
+          Set-Content "$pkg/modules.json" $modules -Encoding ascii
+          $settings = '{"OpenPgpOn":true,"CheckUpdates":false,'
+          $settings += '"Ask":true,"AutoAcceptMode":"off"}'
+          Set-Content "$pkg/profile/nekodrop/settings.json" `
+            $settings -Encoding ascii
+          $launch = @(
+            '@echo off',
+            'setlocal',
+            'set "LOCALAPPDATA=%~dp0profile"',
+            'start "" "%~dp0nekodrop-gpui.exe" --settings'
+          ) -join "`r`n"
+          Set-Content "$pkg/launch-desktop.cmd" $launch `
+            -Encoding ascii
+          $role = 'if /I "%OTI_TEST_ROLE%"=="listen" '
+          $role += '(set "OTI_TEST_ROLE=listen") '
+          $role += 'else (set "OTI_TEST_ROLE=connect")'
+          $oti = @(
+            '@echo off',
+            'setlocal',
+            'set "LOCALAPPDATA=%~dp0profile"',
+            'set /p "OTI_TEST_LOCAL=This PC private IPv4: "',
+            'set /p "OTI_TEST_PEER=Other PC private IPv4: "',
+            'set /p "OTI_TEST_ROLE=Role (listen/connect): "',
+            $role,
+            'echo Compare LOCAL/REMOTE TPM fingerprints.',
+            'echo TLS 1.3 + OTI + payload, not AWDL discovery.',
+            '"%~dp0oti-test.exe" --ignored --exact '
+              + 'identity::oti::hardware::disposable_two_pc '
+              + '--nocapture',
+            'pause'
+          ) -join "`r`n"
+          Set-Content "$pkg/run-oti-two-pc.cmd" $oti `
+            -Encoding ascii
+          $readme = @(
+            'Identity test package (development build)',
+            'Close the installed NekoDrop app and tray first.',
+            'Do not replace the installed app.',
+            'launch-desktop.cmd sets LOCALAPPDATA to this folder.',
+            'It opens Account settings with OpenPGP enabled.',
+            'run-oti-two-pc.cmd tests OTI over private IPv4.',
+            'oti-test.exe also has disposable_external_v4_pair.',
+            'Tests create disposable keys and TPM objects only.',
+            'Normal pairing and AWDL radio need manual checks.',
+            'No installed code, keys, or firewall changes.'
+          ) -join "`r`n"
+          Set-Content "$pkg/README.txt" $readme -Encoding ascii
+          Compress-Archive -Path "$pkg/*" `
+            -DestinationPath 'identity-test-package.zip' -Force
+      - uses: actions/upload-artifact@v4
+        with:
+          name: identity-test-package
+          path: identity-test-package.zip
+          retention-days: 14
+          if-no-files-found: error

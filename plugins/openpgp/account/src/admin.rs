@@ -100,7 +100,9 @@ pub fn restore_primary(
 
 fn seal_primary(mut primary: SignedSecretKey, admin: &AdminKey) -> Result<AdminVault, Error> {
     let password = admin.password();
-    primary.primary_key.set_password(&mut rand::rng(), &password.as_str().into())
+    primary
+        .primary_key
+        .set_password(&mut rand::rng(), &password.as_str().into())
         .map_err(|_| Error::Generation)?;
     AdminVault::from_encrypted(Zeroizing::new(
         primary.to_bytes().map_err(|_| Error::Encoding)?,

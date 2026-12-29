@@ -70,10 +70,14 @@ fn run(
     let root = &provider.0;
     match (action, step) {
         (Action::Invite, None) => {
+            if provider.is_external()? {
+                return Err(io::ErrorKind::PermissionDenied.into());
+            }
             let local = provider.read_public()?.ok_or_else(invalid)?;
             if local.account != fingerprint
                 || !matches!(local.state, State::Active { .. })
-                || !root.join("admin.pgp").is_file()
+                || !root.join("primary.ref").is_file()
+                || !root.join("primary.created").is_file()
             {
                 return Err(invalid());
             }
@@ -100,9 +104,9 @@ fn run(
             if local.target.primary_fp != review.owner() {
                 return Err(invalid());
             }
-            let (vault, key) = unlock_admin(&provider)?;
+            let signer = primary_signer(&provider)?;
             let signed = review
-                .approve(&local.bytes, &fingerprint, &vault, &key, root)
+                .approve_with_signer(&local.bytes, &fingerprint, &signer, root)
                 .map_err(|_| invalid())?;
             export(&path, &format!("device-{fingerprint}.pgp"), &signed)?;
             Ok(None)
@@ -197,7 +201,7 @@ impl Ui {
         }
         let flow = &panel.join;
         let active = flow.step.is_some() || flow.owner.is_some();
-        let (action, title, hint, fingerprint) = if let Some(state) = &flow.step {
+        let (action, title, hint, fingerprint, owner_show) = if let Some(state) = &flow.step {
             let guard = state.lock().unwrap_or_else(|e| e.into_inner());
             match guard.as_ref() {
                 Some(Step::Invited(_)) => (
@@ -205,25 +209,37 @@ impl Ui {
                     "pgp.verifyReply",
                     "pgp.invited",
                     String::new(),
+                    None,
                 ),
                 Some(Step::Review(review)) => (
                     Action::Approve,
                     "pgp.approve",
                     "pgp.compare",
                     review.device(),
+                    None,
                 ),
-                Some(Step::Waiting(pending, _)) => (
-                    Action::Install,
-                    "pgp.install",
-                    "pgp.waiting",
-                    pending.enrollment_fingerprint(),
-                ),
+                Some(Step::Waiting(pending, owner)) => {
+                    let owner: String = owner.iter().map(|b| format!("{b:02X}")).collect();
+                    (
+                        Action::Install,
+                        "pgp.install",
+                        "pgp.waiting",
+                        pending.enrollment_fingerprint(),
+                        Some(owner),
+                    )
+                }
                 None => return true,
             }
         } else if let Some(owner) = &flow.owner {
             let y = group.row(cx, L::t("pgp.fingerprint"), String::new(), 320., true);
             group.child(at(202., y - 16., 320., 32.).child(owner.clone()));
-            (Action::Reply, "pgp.reply", "pgp.replyHint", String::new())
+            (
+                Action::Reply,
+                "pgp.reply",
+                "pgp.replyHint",
+                String::new(),
+                None,
+            )
         } else if status.source == "pgp.absent" {
             let y = group.row(cx, L::t("pgp.join"), L::t("pgp.joinHint"), 138., true);
             group.child(click(
@@ -242,18 +258,16 @@ impl Ui {
                 "pgp.invite",
                 "pgp.inviteHint",
                 status.display_account.clone(),
+                None,
             )
         } else {
             return false;
         };
-        if active && !status.display_account.is_empty() {
-            group.row(
-                cx,
-                L::t("pgp.fingerprint"),
-                status.display_account.clone(),
-                0.,
-                true,
-            );
+        if active {
+            let shown = owner_show.unwrap_or_else(|| status.display_account.clone());
+            if !shown.is_empty() {
+                group.row(cx, L::t("pgp.fingerprint"), shown, 0., true);
+            }
         }
         if matches!(action, Action::Install | Action::Approve) {
             group.row(cx, L::t("pgp.device"), fingerprint.clone(), 0., true);

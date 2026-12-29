@@ -11,7 +11,10 @@ pub mod admin;
 pub mod contacts;
 pub mod device;
 pub mod enrollment;
+pub mod external;
+pub mod fingerprint;
 pub mod history;
+pub mod primary;
 pub mod profile;
 #[cfg(windows)]
 pub mod windows;

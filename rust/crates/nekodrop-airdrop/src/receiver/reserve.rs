@@ -23,31 +23,53 @@ fn charge(limit: u64, others: u64, requested: Option<u64>) -> Result<u64, Upload
     let remaining = limit.saturating_sub(others);
     let bytes = requested.unwrap_or(16 * 1024 * 1024).max(1);
     if remaining < bytes {
-        return Err(UploadFail::Http(413, "insufficient unreserved receive space".into()));
+        return Err(UploadFail::Http(
+            413,
+            "insufficient unreserved receive space".into(),
+        ));
     }
     Ok(bytes)
 }
 
 impl Lease {
-    pub(super) fn acquire(dest: &Path, percent: u64, total: Option<u64>) -> Result<Self, UploadFail> {
-        let slot = upload_slots().clone().try_acquire_owned()
+    pub(super) fn acquire(
+        dest: &Path,
+        percent: u64,
+        total: Option<u64>,
+    ) -> Result<Self, UploadFail> {
+        let slot = upload_slots()
+            .clone()
+            .try_acquire_owned()
             .map_err(|_| UploadFail::Http(503, "too many uploads in progress".into()))?;
-        let memory = crate::control::memory().try_acquire_many(12)
+        let memory = crate::control::memory()
+            .try_acquire_many(12)
             .map_err(|_| UploadFail::Http(503, "receive buffers busy".into()))?;
         let mut lease = Self {
             _memory: memory,
-            _slot: slot, dest: dest.canonicalize().unwrap_or_else(|_| dest.to_owned()), bytes: 0,
+            _slot: slot,
+            dest: dest.canonicalize().unwrap_or_else(|_| dest.to_owned()),
+            bytes: 0,
         };
         lease.refresh(percent, total)?;
         Ok(lease)
     }
 
-    pub(super) fn path(&self) -> &Path { &self.dest }
+    pub(super) fn path(&self) -> &Path {
+        &self.dest
+    }
 
-    pub(super) fn refresh(&mut self, percent: u64, total: Option<u64>) -> Result<Budget, UploadFail> {
+    pub(super) fn refresh(
+        &mut self,
+        percent: u64,
+        total: Option<u64>,
+    ) -> Result<Budget, UploadFail> {
         let mut budget = Budget::new(&self.dest, percent)?;
         let mut guard = ledger().lock().unwrap_or_else(|e| e.into_inner());
-        let others = guard.get(&self.dest).copied().unwrap_or_default().saturating_sub(self.bytes);
+        let others = guard
+            .get(&self.dest)
+            .copied()
+            .unwrap_or_default()
+            .saturating_sub(self.bytes);
         let wanted = match (total, self.bytes) {
             (Some(n), held) => Some(n.max(held)),
             (None, 0) => None,
@@ -65,7 +87,9 @@ impl Drop for Lease {
         let mut guard = ledger().lock().unwrap_or_else(|e| e.into_inner());
         if let Some(held) = guard.get_mut(&self.dest) {
             *held = held.saturating_sub(self.bytes);
-            if *held == 0 { guard.remove(&self.dest); }
+            if *held == 0 {
+                guard.remove(&self.dest);
+            }
         }
     }
 }

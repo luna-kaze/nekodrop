@@ -39,7 +39,10 @@ impl<'a> DeviceHistory<'a> {
     pub fn new(primary: &'a PublicKey, device: &'a PublicSubkey) -> Result<Self, UpdateError> {
         if primary.version() != KeyVersion::V6
             || device.version() != KeyVersion::V6
-            || !matches!(primary.public_params(), PublicParams::Ed25519(_))
+            || !matches!(
+                primary.public_params(),
+                PublicParams::Ed25519(_) | PublicParams::ECDSA(EcdsaPublicParams::P256 { .. })
+            )
             || !matches!(
                 device.public_params(),
                 PublicParams::Ed25519(_) | PublicParams::ECDSA(EcdsaPublicParams::P256 { .. })

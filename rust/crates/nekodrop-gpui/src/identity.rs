@@ -171,7 +171,10 @@ impl Ui {
                                 }
                                 L::t("aid.removedLocal")
                             }
-                            "appleid_enable_tpm" => v["warning"].as_str().map(str::to_owned).unwrap_or_else(|| L::t("prefs.done")),
+                            "appleid_enable_tpm" => v["warning"]
+                                .as_str()
+                                .map(str::to_owned)
+                                .unwrap_or_else(|| L::t("prefs.done")),
                             "appleid_refresh" if v["contactsError"].is_string() => {
                                 v["contactsError"].as_str().unwrap_or_default().to_owned()
                             }
@@ -231,7 +234,12 @@ impl Ui {
         let y = account.row(
             cx,
             format!("{}  ·  {}", L::t("aid.on"), L::t("aid.experimental")),
-            L::t(self.state.airdrop_issue.filter(|_| enabled).unwrap_or("aid.onHint")),
+            L::t(
+                self.state
+                    .airdrop_issue
+                    .filter(|_| enabled)
+                    .unwrap_or("aid.onHint"),
+            ),
             40.,
             false,
         );
@@ -240,7 +248,11 @@ impl Ui {
             let y = account.row(
                 cx,
                 L::t("store.item.appleidplus"),
-                L::t(if protected { "aid.tpmPlusLocked" } else { "store.item.appleidplus.hint" }),
+                L::t(if protected {
+                    "aid.tpmPlusLocked"
+                } else {
+                    "store.item.appleidplus.hint"
+                }),
                 40.,
                 true,
             );
@@ -288,16 +300,43 @@ impl Ui {
         if p["plusEnabled"] == true || protected {
             let hint = forms::wrap_hint(cx, L::t("aid.tpmHint"), 488.);
             let lines = forms::height(cx, &hint, 488.);
-            d = d.child(forms::surface(top, lines + 88.))
-                .child(strong(txt(32., top + 18., 480., L::t(if protected { "aid.tpmOn" } else { "aid.tpmTitle" }), 13., INK)))
+            d = d
+                .child(forms::surface(top, lines + 88.))
+                .child(strong(txt(
+                    32.,
+                    top + 18.,
+                    480.,
+                    L::t(if protected {
+                        "aid.tpmOn"
+                    } else {
+                        "aid.tpmTitle"
+                    }),
+                    13.,
+                    INK,
+                )))
                 .child(forms::note(32., top + 30., 488., lines + 2., hint));
             if !protected {
-                let b = button(32., top + 40. + lines, 180., 30., L::t("aid.tpmEnable"), true);
-                d = d.child(if self.prefs.busy { b.opacity(0.45).into_any_element() } else {
-                    click(b, 1848, cx, |_, w, cx| confirm::open(
-                        cx, w, L::t("aid.tpmConfirm"), L::t("aid.tpmEnable"),
-                        |ui, cx| ui.perform("appleid_enable_tpm", Value::Null, cx),
-                    )).into_any_element()
+                let b = button(
+                    32.,
+                    top + 40. + lines,
+                    180.,
+                    30.,
+                    L::t("aid.tpmEnable"),
+                    true,
+                );
+                d = d.child(if self.prefs.busy {
+                    b.opacity(0.45).into_any_element()
+                } else {
+                    click(b, 1848, cx, |_, w, cx| {
+                        confirm::open(
+                            cx,
+                            w,
+                            L::t("aid.tpmConfirm"),
+                            L::t("aid.tpmEnable"),
+                            |ui, cx| ui.perform("appleid_enable_tpm", Value::Null, cx),
+                        )
+                    })
+                    .into_any_element()
                 });
             }
             top += lines + 88. + forms::GAP;
@@ -348,7 +387,14 @@ impl Ui {
                 );
             }));
             if saved {
-                let clear = button(434., row_y, 76., 32., L::t("aid.plusContactKeyClear"), false);
+                let clear = button(
+                    434.,
+                    row_y,
+                    76.,
+                    32.,
+                    L::t("aid.plusContactKeyClear"),
+                    false,
+                );
                 d = d.child(click(clear, 1846, cx, move |ui, _, cx| {
                     ui.perform("appleid_clear_app_password", Value::Null, cx);
                 }));

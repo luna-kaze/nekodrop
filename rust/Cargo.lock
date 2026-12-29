@@ -4797,6 +4797,8 @@ dependencies = [
 name = "nekodrop-appleid-tpm"
 version = "0.1.0"
 dependencies = [
+ "aes 0.9.4",
+ "cfb-mode",
  "purecrypto-tpm",
  "rcgen",
  "ring",

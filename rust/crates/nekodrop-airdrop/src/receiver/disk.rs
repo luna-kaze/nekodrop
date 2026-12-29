@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: GPL-2.0-only
 //! One owner for decoder, archive state, files and admission. No EOF,
 //! cancellation or dropped producer commits a partial extraction.
-use super::{fill_or_abort, Accepted, Conn, Extractor, Incoming, Lease, UploadFail, READ_IDLE_TIMEOUT};
+use super::{
+    fill_or_abort, Accepted, Conn, Extractor, Incoming, Lease, UploadFail, READ_IDLE_TIMEOUT,
+};
 use crate::extract::Stored;
 use std::io;
 use std::sync::atomic::Ordering;
@@ -29,8 +31,12 @@ pub(super) struct Sink {
     blocked: Duration,
 }
 
-fn stopped() -> UploadFail { UploadFail::Http(507, "archive worker stopped".into()) }
-fn stalled() -> UploadFail { UploadFail::Http(507, "local extraction or disk write stalled".into()) }
+fn stopped() -> UploadFail {
+    UploadFail::Http(507, "archive worker stopped".into())
+}
+fn stalled() -> UploadFail {
+    UploadFail::Http(507, "local extraction or disk write stalled".into())
+}
 
 impl Sink {
     pub(super) fn new(mut extractor: Extractor, lease: Lease) -> Self {
@@ -44,21 +50,34 @@ impl Sink {
                         let result = extractor.feed(&buf).map_err(UploadFail::from);
                         let failed = result.is_err();
                         buf.clear();
-                        let checkpoint = Checkpoint { buf, result,
-                            payload: extractor.payload_bytes(), whole: extractor.complete() };
-                        if tx.blocking_send(checkpoint).is_err() || failed { break; }
+                        let checkpoint = Checkpoint {
+                            buf,
+                            result,
+                            payload: extractor.payload_bytes(),
+                            whole: extractor.complete(),
+                        };
+                        if tx.blocking_send(checkpoint).is_err() || failed {
+                            break;
+                        }
                     }
                     Job::Finish(done) => {
                         let payload = extractor.payload_bytes();
-                        let _ = done.send(extractor.finish().map(|v| (payload, v)).map_err(Into::into));
+                        let _ =
+                            done.send(extractor.finish().map(|v| (payload, v)).map_err(Into::into));
                         return;
                     }
                 }
             }
             // Extractor::drop rolls back files created by this transfer.
         });
-        Self { work, ack, spare: vec![Vec::new(), Vec::new()], pending: 0,
-            whole: false, blocked: Duration::ZERO }
+        Self {
+            work,
+            ack,
+            spare: vec![Vec::new(), Vec::new()],
+            pending: 0,
+            whole: false,
+            blocked: Duration::ZERO,
+        }
     }
 
     async fn reap(&mut self, incoming: &Incoming, acc: &Accepted) -> Result<(), UploadFail> {
@@ -78,7 +97,9 @@ impl Sink {
     }
 
     async fn drain(&mut self, incoming: &Incoming, acc: &Accepted) -> Result<bool, UploadFail> {
-        while self.pending > 0 { self.reap(incoming, acc).await?; }
+        while self.pending > 0 {
+            self.reap(incoming, acc).await?;
+        }
         Ok(self.whole)
     }
 
@@ -86,9 +107,18 @@ impl Sink {
         start + self.blocked.min(start.elapsed())
     }
 
-    pub(super) async fn feed(&mut self, data: &[u8], incoming: &Incoming, acc: &Accepted) -> Result<(), UploadFail> {
-        if acc.cancelled.load(Ordering::Acquire) { return Err(UploadFail::Cancelled); }
-        if self.spare.is_empty() { self.reap(incoming, acc).await?; }
+    pub(super) async fn feed(
+        &mut self,
+        data: &[u8],
+        incoming: &Incoming,
+        acc: &Accepted,
+    ) -> Result<(), UploadFail> {
+        if acc.cancelled.load(Ordering::Acquire) {
+            return Err(UploadFail::Cancelled);
+        }
+        if self.spare.is_empty() {
+            self.reap(incoming, acc).await?;
+        }
         let mut buf = self.spare.pop().ok_or_else(stopped)?;
         buf.extend_from_slice(data);
         if self.work.try_send(Job::Write(buf)).is_err() {
@@ -102,8 +132,12 @@ impl Sink {
     /// Read concurrently with disk work. Only shorten the marker timeout
     /// when the decoder has caught up and verified an archive boundary.
     pub(super) async fn boundary<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin>(
-        &mut self, conn: &mut Conn<S>, short: Duration, incoming: &Incoming,
-        acc: &Accepted, stop: &mut watch::Receiver<bool>,
+        &mut self,
+        conn: &mut Conn<S>,
+        short: Duration,
+        incoming: &Incoming,
+        acc: &Accepted,
+        stop: &mut watch::Receiver<bool>,
     ) -> Result<(io::Result<usize>, bool, Duration), UploadFail> {
         let whole = tokio::select! {
             biased;
@@ -120,9 +154,14 @@ impl Sink {
 
     pub(super) async fn finish(mut self, incoming: &Incoming, acc: &Accepted) -> Commit {
         self.drain(incoming, acc).await?;
-        if acc.cancelled.load(Ordering::Acquire) { return Err(UploadFail::Cancelled); }
+        if acc.cancelled.load(Ordering::Acquire) {
+            return Err(UploadFail::Cancelled);
+        }
         let (done, rx) = oneshot::channel();
-        self.work.send(Job::Finish(done)).await.map_err(|_| stopped())?;
+        self.work
+            .send(Job::Finish(done))
+            .await
+            .map_err(|_| stopped())?;
         // Once commit starts, report its actual result even on a late cancel.
         rx.await.map_err(|_| stopped())?
     }
