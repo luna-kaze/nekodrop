@@ -145,7 +145,7 @@ fn is_gnupg_dummy(params: &SecretParams) -> bool {
     )
 }
 
-fn hashed_unknown_critical(sig: &Signature) -> bool {
+pub(crate) fn hashed_unknown_critical(sig: &Signature) -> bool {
     sig.config().is_some_and(|c| {
         c.hashed_subpackets.iter().any(|p| {
             p.is_critical
@@ -157,7 +157,7 @@ fn hashed_unknown_critical(sig: &Signature) -> bool {
     })
 }
 
-fn primary_key_expiry(cert: &SignedPublicKey) -> Result<Option<u32>, Error> {
+pub(crate) fn primary_key_expiry(cert: &SignedPublicKey) -> Result<Option<u32>, Error> {
     const BAD: Error = Error::InvalidMaterial;
     if !cert.details.revocation_signatures.is_empty() {
         return Err(BAD);
@@ -208,7 +208,7 @@ fn primary_key_expiry(cert: &SignedPublicKey) -> Result<Option<u32>, Error> {
     })
 }
 
-fn binding_window(
+pub(crate) fn binding_window(
     sig: &Signature,
     key_created: u32,
     primary_fp: &pgp::types::Fingerprint,
@@ -257,7 +257,7 @@ fn binding_window(
     Ok((issued, until))
 }
 
-fn canonical_spki(params: &PublicParams) -> Result<Vec<u8>, Error> {
+pub(crate) fn canonical_spki(params: &PublicParams) -> Result<Vec<u8>, Error> {
     const BAD: Error = Error::InvalidMaterial;
     match params {
         PublicParams::Ed25519(key) if key.key.as_bytes().len() == 32 => {

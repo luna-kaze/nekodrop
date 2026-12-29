@@ -34,14 +34,9 @@ pub(super) fn status(root: &Path) -> io::Result<(String, State)> {
     let device = read(&root.join("external.device"), 20)?;
     let cert = read(&root.join("public.pgp"), 65536)?;
     let p = external::inspect_v4(&cert, Some(&owner), &device).map_err(invalid)?;
-    let state = if profile::locally_revoked_raw(root, &owner, &device) {
-        State::Revoked
-    } else {
-        let blob = read(&root.join("external.sealed"), 16384)?;
-        external::open_imported_signer(&p, &blob).map_err(invalid)?;
-        State::Active { until: p.until }
-    };
-    Ok((p.primary.to_string(), state))
+    let blob = read(&root.join("external.sealed"), 16384)?;
+    external::open_imported_signer(&p, &blob).map_err(invalid)?;
+    Ok((p.primary.to_string(), State::Active { until: p.until }))
 }
 
 fn install(

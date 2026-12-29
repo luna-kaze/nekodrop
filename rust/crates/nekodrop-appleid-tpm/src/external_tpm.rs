@@ -634,8 +634,21 @@ fn sign_handle(
     auth: &[u8],
 ) -> io::Result<Vec<u8>> {
     let digest = digest::digest(&digest::SHA256, message);
+    sign_handle_digest(tbs, handle, key_name, digest.as_ref(), auth)
+}
+
+fn sign_handle_digest(
+    tbs: &mut Tbs,
+    handle: u32,
+    key_name: &[u8],
+    digest: &[u8],
+    auth: &[u8],
+) -> io::Result<Vec<u8>> {
+    if digest.len() != 32 {
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
     let mut params = Vec::new();
-    put_2b(&mut params, digest.as_ref())?; // TPM2B_DIGEST
+    put_2b(&mut params, digest)?; // TPM2B_DIGEST
     put_u16(&mut params, TPM_ALG_ECDSA); // TPMT_SIG_SCHEME
     put_u16(&mut params, TPM_ALG_SHA256);
     put_u16(&mut params, TPM_ST_HASHCHECK); // null validation ticket
@@ -899,6 +912,19 @@ pub fn import_p256(scalar: &[u8], point: &[u8]) -> io::Result<ImportedP256> {
 /// Load an imported P-256 blob under a fresh deterministic parent and sign via
 /// TPM2_Sign. No scalar is supplied to this function.
 pub fn sign_imported_p256(imported: &ImportedP256, message: &[u8]) -> io::Result<Vec<u8>> {
+    let digest = digest::digest(&digest::SHA256, message);
+    load_imported_and_sign(imported, digest.as_ref())
+}
+
+/// Sign a raw 32-byte SHA-256 digest with an imported TPM P-256 key.
+pub fn sign_imported_p256_digest(imported: &ImportedP256, digest: &[u8]) -> io::Result<Vec<u8>> {
+    if digest.len() != 32 {
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
+    load_imported_and_sign(imported, digest)
+}
+
+fn load_imported_and_sign(imported: &ImportedP256, digest: &[u8]) -> io::Result<Vec<u8>> {
     if imported.public.is_empty()
         || imported.public.len() > 1024
         || imported.private.is_empty()
@@ -926,7 +952,7 @@ pub fn sign_imported_p256(imported: &ImportedP256, message: &[u8]) -> io::Result
             flush_handle(&mut tbs, child);
             return Err(io::ErrorKind::InvalidData.into());
         }
-        let signed = sign_handle(&mut tbs, child, &expected_name, message, &imported.auth);
+        let signed = sign_handle_digest(&mut tbs, child, &expected_name, digest, &imported.auth);
         flush_handle(&mut tbs, child);
         signed
     })();

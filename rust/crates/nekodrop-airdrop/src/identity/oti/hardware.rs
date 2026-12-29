@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-only
 //! Explicit hardware tests. No personal profiles or keyrings.
 use super::*;
-use nekodrop_openpgp_account::{admin, windows::Pending, RecoveryCode};
+use nekodrop_openpgp_account::{admin, managed, windows::Pending, RecoveryCode};
 
 struct Scratch(std::path::PathBuf);
 impl Drop for Scratch {
@@ -237,14 +237,8 @@ async fn disposable_external_v4_pair() -> io::Result<()> {
     )
     .map_err(|_| invalid())?;
     let managed = Context::new(&bound, pending.enrollment_signer()?, scratch.0.join("v6"))?;
-    for (local, peer) in [(&a, &managed), (&managed, &a)] {
-        contacts::set_raw(
-            &local.root,
-            fp_bytes(&local.primary),
-            fp_bytes(&peer.primary),
-            true,
-        )?;
-    }
+    contacts::import_contact(&a.root, &bound, None, Some(false)).map_err(|_| invalid())?;
+    contacts::import_contact(&managed.root, &public, None, Some(false)).map_err(|_| invalid())?;
     for (local, peer) in [(&a, &managed), (&managed, &a)] {
         let (remote, incoming) =
             tokio::time::timeout(Duration::from_secs(20), handshake(local, peer)).await??;
@@ -260,22 +254,39 @@ async fn disposable_tpm_pair() {
     let path = std::env::temp_dir().join(format!("oti-pair-{:032x}", rand::random::<u128>()));
     std::fs::create_dir(&path).unwrap();
     let scratch = Scratch(path);
-    let admin = admin::AdminKey::generate();
-    let (account, vault) = admin::create_primary(&RecoveryCode::generate(), &admin).unwrap();
-    let left = Pending::begin().unwrap();
-    let right = Pending::begin().unwrap();
-    let make = |pending: &Pending, name: &str| {
-        let cert = profile::bind_local(&account, &vault, &admin, pending).unwrap();
-        let ctx = Context::new(
-            &cert,
-            pending.enrollment_signer().unwrap(),
-            scratch.0.join(name),
-        )
-        .unwrap();
-        (ctx, cert)
-    };
-    let (a, _) = make(&left, "a");
-    let (b, cert) = make(&right, "b");
+    let main = managed::create_main("admin-pw", false).unwrap();
+    let export = managed::export_new_device(
+        &main.certificate,
+        &main.primary_sealed,
+        &main.password_proof,
+        "admin-pw",
+        "device-pw",
+    )
+    .unwrap();
+    let device = managed::import_device(&export.export, "device-pw").unwrap();
+    let cert = export.updated_certificate;
+    let signer_a =
+        managed::open_device_signer(&cert, &main.device_sealed, &main.device_fingerprint).unwrap();
+    let signer_b = managed::open_device_signer(
+        &device.certificate,
+        &device.device_sealed,
+        &device.device_fingerprint,
+    )
+    .unwrap();
+    let a = Context::new_managed(
+        &cert,
+        &main.device_fingerprint,
+        signer_a,
+        scratch.0.join("a"),
+    )
+    .unwrap();
+    let b = Context::new_managed(
+        &device.certificate,
+        &device.device_fingerprint,
+        signer_b,
+        scratch.0.join("b"),
+    )
+    .unwrap();
     assert_ne!(a.device, b.device);
     for (first, second) in [(&a, &b), (&b, &a)] {
         let (peer, remote) =
@@ -285,20 +296,6 @@ async fn disposable_tpm_pair() {
                 .unwrap();
         assert_eq!(peer.device, second.device);
         assert_eq!(remote.device, first.device);
-    }
-    let owner = profile::inspect(&cert).unwrap().primary_fp;
-    let b_device: [u8; 32] = match b.device {
-        sdk::Fingerprint::V6(bytes) => bytes,
-        _ => panic!("expected managed v6 device"),
-    };
-    let update = profile::revoke(&cert, &owner, &b_device, &vault, &admin).unwrap();
-    profile::merge_revocations(&a.root, &owner, &[update]).unwrap();
-    for (first, second) in [(&a, &b), (&b, &a)] {
-        assert!(
-            tokio::time::timeout(Duration::from_secs(20), handshake(first, second))
-                .await
-                .unwrap()
-                .is_err()
-        );
+        assert_eq!(peer.account, first.primary);
     }
 }

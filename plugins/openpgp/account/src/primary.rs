@@ -302,6 +302,51 @@ pub fn bind_device(
     Ok(bytes)
 }
 
+/// Add or replace one `[A]` subkey in a full account certificate. Other
+/// device `[A]` subkeys already in the certificate stay intact.
+pub fn add_device(
+    certificate: &[u8],
+    device: &PublicSubkey,
+    signer: &PrimarySigner,
+    until: u32,
+) -> Result<Vec<u8>, Error> {
+    let primary = inspect_primary(certificate)?;
+    if primary.fingerprint() != signer.public.fingerprint()
+        || primary.public_params() != signer.public.public_params()
+    {
+        return Err(Error::InvalidMaterial);
+    }
+    let fingerprint = device.fingerprint().to_string();
+    let sig = sign_update_with_signer(
+        signer,
+        &primary,
+        device,
+        &fingerprint,
+        Change::AuthorizeUntil(until),
+    )?;
+    let mut cert = SignedPublicKey::from_bytes(certificate).map_err(|_| Error::InvalidMaterial)?;
+    cert.public_subkeys
+        .retain(|s| s.key.fingerprint() != device.fingerprint());
+    cert.public_subkeys
+        .push(SignedPublicSubKey::new(device.clone(), vec![sig]));
+    let bytes = cert.to_bytes().map_err(|_| Error::Encoding)?;
+    let checked = crate::contacts::validate_certificate_device(
+        &bytes,
+        &crate::fingerprint::Fingerprint::from_pgp(&device.fingerprint())
+            .ok_or(Error::InvalidMaterial)?,
+        Timestamp::now().as_secs(),
+    )
+    .map_err(|_| Error::InvalidMaterial)?;
+    if !checked
+        .primary
+        .to_string()
+        .eq_ignore_ascii_case(&primary.fingerprint().to_string())
+    {
+        return Err(Error::InvalidMaterial);
+    }
+    Ok(bytes)
+}
+
 pub fn revoke_device(
     bytes: &[u8],
     owner: &[u8; 32],

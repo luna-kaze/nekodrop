@@ -24,10 +24,21 @@ pub(super) struct Panel {
     join: join::Flow,
     #[cfg(windows)]
     external_form: Option<import::Form>,
+    #[cfg(windows)]
+    create_form: Option<CreateForm>,
+    #[cfg(windows)]
+    managed_ui: managed_ui::State,
     primary: bool,
     candidate: Option<Arc<Revocation>>,
     exported: bool,
     revision: u64,
+}
+
+#[cfg(windows)]
+#[derive(Clone)]
+struct CreateForm {
+    password: Entity<input::Edit>,
+    backup: bool,
 }
 
 struct Revocation {
@@ -90,6 +101,10 @@ fn revocation_requires_a_distinct_device_under_the_active_primary() {
 mod import;
 #[cfg(windows)]
 mod join;
+#[cfg(windows)]
+mod managed;
+#[cfg(windows)]
+mod managed_ui;
 
 #[cfg(windows)]
 fn primary_signer(provider: &OpenPgpProvider) -> io::Result<primary::PrimarySigner> {
@@ -181,19 +196,25 @@ impl AccountProvider for OpenPgpProvider {
                 contact_count: 0,
             };
         }
-        let result = self.read_public();
-        let (source, expires_epoch) = match result.as_ref().map(|p| p.as_ref().map(|v| v.state)) {
-            Ok(None) => ("pgp.absent", None),
-            Ok(Some(State::Active { until })) => ("pgp.bound", Some(i64::from(until))),
-            Ok(Some(State::Expired)) => ("pgp.expired", None),
-            Ok(Some(State::Revoked)) => ("pgp.revoked", None),
-            _ => ("pgp.invalid", None),
+        let result = if self.0.try_exists().unwrap_or(false) {
+            managed::status(&self.0)
+        } else {
+            Ok(None)
         };
-        let profile = result.ok().flatten();
+        let (source, expires_epoch, account, present) = match result {
+            Ok(Some(status)) => (
+                "pgp.bound",
+                Some(i64::from(status.until)),
+                status.primary,
+                true,
+            ),
+            Ok(None) => ("pgp.absent", None, String::new(), false),
+            Err(_) => ("pgp.invalid", None, String::new(), false),
+        };
         AccountStatus {
             namespace: Namespace::OpenPgp,
-            present: profile.is_some(),
-            display_account: profile.map(|p| p.account).unwrap_or_default(),
+            present,
+            display_account: account,
             source: source.to_owned(),
             expires_epoch,
             contact_count: 0,
@@ -202,59 +223,12 @@ impl AccountProvider for OpenPgpProvider {
 }
 
 #[cfg(windows)]
-fn provision() -> io::Result<()> {
-    use nekodrop_core::identity::lock_to_current_user;
-    use nekodrop_openpgp_account::windows::Pending;
-    use std::time::{SystemTime, UNIX_EPOCH};
-
+fn provision(password: &str, backup: Option<&Path>) -> io::Result<()> {
     let target = OpenPgpProvider::enabled()?.0;
-    if target.try_exists()? {
-        return Err(io::ErrorKind::AlreadyExists.into());
-    }
-    let staging = tempfile::tempdir_in(target.parent().ok_or(io::ErrorKind::InvalidInput)?)?;
-    let (primary_id, primary_created, primary_cert, signer) =
-        primary::create_tpm_primary_certificate().map_err(|_| io::Error::other("primary"))?;
-    let primary_ref = primary_id.as_str().as_bytes().to_vec();
-    let result = (|| -> io::Result<()> {
-        let pending = Pending::begin()?;
-        let now = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map_err(|_| io::Error::other("time"))?
-            .as_secs() as u32;
-        let until = now
-            .checked_add(365 * 86400)
-            .ok_or_else(|| io::Error::other("time"))?;
-        let public = primary::bind_device(&primary_cert, pending.public_key(), &signer, until)
-            .map_err(|_| io::Error::other("binding"))?;
-        let approved = pending.public_key().clone();
-        pending.commit(&approved, |reference| {
-            drop(reference.open(&approved)?);
-            let save = |name: &str, data: &[u8]| -> io::Result<()> {
-                let path = staging.path().join(name);
-                let mut f = fs::File::create_new(&path)?;
-                lock_to_current_user(&path)?;
-                f.write_all(data)?;
-                f.sync_all()
-            };
-            save("public.pgp", &public)?;
-            save("primary.ref", &primary_ref)?;
-            save("primary.created", &primary_created.to_be_bytes())?;
-            save("device.ref", reference.id.as_str().as_bytes())?;
-            save("device.created", &reference.created.as_secs().to_be_bytes())?;
-            if OpenPgpProvider::enabled()?.0 != target {
-                return Err(io::ErrorKind::PermissionDenied.into());
-            }
-            fs::rename(staging.path(), &target)
-        })?;
-        Ok(())
-    })();
-    if result.is_err() {
-        let _ = primary::delete_tpm_primary(&primary_ref);
-    }
-    result
+    managed::create(&target, password, backup)
 }
 #[cfg(not(windows))]
-fn provision() -> io::Result<()> {
+fn provision(_: &str, _: Option<&Path>) -> io::Result<()> {
     Err(io::ErrorKind::Unsupported.into())
 }
 
@@ -282,6 +256,9 @@ impl Ui {
                 if let Some(form) = panel.external_form.take() {
                     form.clear(cx);
                 }
+                panel.create_form = None;
+                #[cfg(windows)]
+                managed_ui::clear_forms(&mut panel.managed_ui, cx);
             }
             panel.failed = false;
             return;
@@ -289,20 +266,21 @@ impl Ui {
         let read = cx.background_executor().spawn(async {
             OpenPgpProvider::enabled()
                 .map(|p| {
+                    let contacts = managed::contacts(&p.0);
                     (
                         Arc::new(p.status()),
-                        p.0.join("primary.ref").is_file()
-                            && p.0.join("primary.created").is_file()
-                            && {
-                                #[cfg(windows)]
-                                {
-                                    matches!(p.is_external(), Ok(false))
-                                }
-                                #[cfg(not(windows))]
-                                {
-                                    false
-                                }
-                            },
+                        {
+                            #[cfg(windows)]
+                            {
+                                matches!(p.is_external(), Ok(false))
+                                    && matches!(managed::is_main(&p.0), Ok(true))
+                            }
+                            #[cfg(not(windows))]
+                            {
+                                false
+                            }
+                        },
+                        contacts,
                     )
                 })
                 .map_err(|_| ())
@@ -311,11 +289,12 @@ impl Ui {
             let result = read.await;
             let _ = weak.update(cx, |ui, cx| {
                 if ui.prefs.pgp.revision == revision {
-                    ui.prefs.pgp.primary = matches!(&result, Ok((_, true)));
-                    let status = result.map(|(status, _)| status);
-                    if matches!(&status, Ok(s) if matches!(s.source.as_str(), "pgp.bound" | "pgp.external")) {
-                        ui.prefs.pgp.contact = Some(input::Edit::make(cx, String::new(), false));
+                    ui.prefs.pgp.primary = matches!(&result, Ok((_, true, _)));
+                    #[cfg(windows)]
+                    if let Ok((_, _, contacts)) = &result {
+                        managed_ui::set_contacts(ui, contacts.clone(), cx);
                     }
+                    let status = result.map(|(status, _, _)| status);
                     ui.prefs.pgp.current = Some(status);
                     cx.notify();
                 }
@@ -324,15 +303,33 @@ impl Ui {
         .detach();
     }
 
-    fn create_pgp(&mut self, cx: &mut Context<Self>) {
+    fn create_pgp(&mut self, backup: Option<PathBuf>, cx: &mut Context<Self>) {
         if self.prefs.busy || self.demo {
+            return;
+        }
+        let Some(form) = self.prefs.pgp.create_form.take() else {
+            return;
+        };
+        let password = form.password.read(cx).text.clone();
+        form.password.update(cx, |edit, cx| {
+            edit.text.clear();
+            edit.init(cx, String::new());
+            edit.secret = true;
+            cx.notify();
+        });
+        if password.is_empty() {
+            self.prefs.pgp.create_form = Some(form);
+            self.prefs.pgp.failed = true;
+            cx.notify();
             return;
         }
         self.prefs.busy = true;
         cx.notify();
-        let job = cx
-            .background_executor()
-            .spawn(async move { provision().is_ok() });
+        let job = cx.background_executor().spawn(async move {
+            let result = provision(&password, backup.as_deref());
+            drop(password);
+            result.is_ok()
+        });
         cx.spawn(async move |weak, cx| {
             let ok = job.await;
             let _ = weak.update(cx, |ui, cx| {
@@ -684,6 +681,8 @@ impl Ui {
                     group.row(cx, L::t("pgp.exported"), String::new(), 0., true);
                 }
             }
+            #[cfg(windows)]
+            managed_ui::active_rows(self, group, status, cx);
             return;
         }
         if self.prefs.busy {
@@ -694,16 +693,104 @@ impl Ui {
         if self.external_import_rows(group, cx) {
             return;
         }
-        let y = group.row(cx, L::t("pgp.absent"), L::t("pgp.createHint"), 122., true);
-        group.child(click(
-            button(400., y - 15., 122., 30., L::t("pgp.create"), true),
-            1870,
-            cx,
-            |ui, _, cx| {
-                ui.prefs.pgp.failed = false;
-                ui.create_pgp(cx);
-            },
-        ));
+        #[cfg(windows)]
+        if managed_ui::absent_backup_rows(self, group, cx) {
+            return;
+        }
+        #[cfg(windows)]
+        if let Some(form) = &self.prefs.pgp.create_form {
+            group.row(
+                cx,
+                L::t("pgp.createTpmTitle"),
+                L::t("pgp.createHint"),
+                0.,
+                true,
+            );
+            let y = group.row(cx, L::t("pgp.adminPassword"), String::new(), 294., true);
+            group.child(at(228., y - 16., 294., 32.).child(form.password.clone()));
+            let y = group.row(
+                cx,
+                L::t("pgp.backupChoice"),
+                L::t("pgp.backupHint"),
+                245.,
+                true,
+            );
+            group.child(click(
+                button(
+                    277.,
+                    y - 15.,
+                    115.,
+                    30.,
+                    L::t(if form.backup {
+                        "pgp.backupYes"
+                    } else {
+                        "pgp.backupNo"
+                    }),
+                    false,
+                ),
+                1891,
+                cx,
+                |ui, _, cx| {
+                    if let Some(form) = ui.prefs.pgp.create_form.as_mut() {
+                        form.backup = !form.backup;
+                    }
+                    cx.notify();
+                },
+            ));
+            group.child(click(
+                button(400., y - 15., 122., 30., L::t("pgp.create"), true),
+                1892,
+                cx,
+                |ui, w, cx| {
+                    let backup = ui.prefs.pgp.create_form.as_ref().is_some_and(|f| f.backup);
+                    if backup {
+                        pick_path(
+                            w,
+                            cx,
+                            rfd::AsyncFileDialog::new()
+                                .set_file_name("nekodrop-primary-backup.nekobackup"),
+                            true,
+                            |ui, path, cx| ui.create_pgp(Some(path.to_owned()), cx),
+                        );
+                    } else {
+                        ui.create_pgp(None, cx);
+                    }
+                },
+            ));
+            let y = group.row(cx, String::new(), String::new(), 110., true);
+            group.child(click(
+                button(277., y - 15., 115., 30., L::t("pgp.cancel"), false),
+                1893,
+                cx,
+                |ui, _, cx| {
+                    if let Some(form) = ui.prefs.pgp.create_form.take() {
+                        form.password.update(cx, |edit, cx| {
+                            edit.text.clear();
+                            cx.notify();
+                        });
+                    }
+                    cx.notify();
+                },
+            ));
+        } else {
+            let y = group.row(cx, L::t("pgp.absent"), L::t("pgp.createHint"), 122., true);
+            group.child(click(
+                button(400., y - 15., 122., 30., L::t("pgp.create"), true),
+                1870,
+                cx,
+                |ui, _, cx| {
+                    ui.prefs.pgp.failed = false;
+                    #[cfg(windows)]
+                    {
+                        ui.prefs.pgp.create_form = Some(CreateForm {
+                            password: input::Edit::make(cx, String::new(), true),
+                            backup: false,
+                        });
+                    }
+                    cx.notify();
+                },
+            ));
+        }
     }
 }
 

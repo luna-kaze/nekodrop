@@ -3,7 +3,8 @@
 //! an application stream until the signed OpenPGP binding and Ready pass.
 use super::{provider, TpmSigner};
 use nekodrop_openpgp_account::{
-    external, fingerprint::Fingerprint as AccountFingerprint, history::State, profile,
+    contacts, external, fingerprint::Fingerprint as AccountFingerprint, history::State, managed,
+    profile,
 };
 use open_transfer_identity as sdk;
 use rustls::{
@@ -26,6 +27,7 @@ pub(crate) struct Context {
     frame: Vec<u8>,
     primary: sdk::Fingerprint,
     device: sdk::Fingerprint,
+    local_certificate: Vec<u8>,
     until: u64,
 }
 static LOCAL: OnceLock<Context> = OnceLock::new();
@@ -41,11 +43,6 @@ pub(crate) fn local() -> Option<&'static Context> {
 impl Context {
     fn current(&self) -> bool {
         now() < self.until
-            && !profile::locally_revoked_raw(
-                &self.root,
-                fp_bytes(&self.primary),
-                fp_bytes(&self.device),
-            )
     }
 }
 fn fp_bytes(fp: &sdk::Fingerprint) -> &[u8] {
@@ -58,6 +55,12 @@ fn sdk_fp(fp: AccountFingerprint) -> sdk::Fingerprint {
     match fp {
         AccountFingerprint::V4(bytes) => sdk::Fingerprint::V4(bytes),
         AccountFingerprint::V6(bytes) => sdk::Fingerprint::V6(bytes),
+    }
+}
+fn account_fp(fp: &sdk::Fingerprint) -> AccountFingerprint {
+    match fp {
+        sdk::Fingerprint::V4(bytes) => AccountFingerprint::V4(*bytes),
+        sdk::Fingerprint::V6(bytes) => AccountFingerprint::V6(*bytes),
     }
 }
 pub(crate) fn is_client(tls: &ClientConfig) -> bool {
@@ -95,6 +98,17 @@ pub(crate) fn initialize() -> io::Result<()> {
             .map_err(|_| invalid())?;
         LOCAL
             .set(Context::new_external(&bytes, &owner, &device, signer, dir)?)
+            .map_err(|_| invalid())
+    } else if dir.join("device.tpm").try_exists()? {
+        let device_fpr: AccountFingerprint = String::from_utf8(read("device.fpr", 64)?)
+            .map_err(|_| invalid())?
+            .trim()
+            .parse()
+            .map_err(|_| invalid())?;
+        let signer = managed::open_device_signer(&bytes, &read("device.tpm", 16384)?, &device_fpr)
+            .map_err(|_| invalid())?;
+        LOCAL
+            .set(Context::new_managed(&bytes, &device_fpr, signer, dir)?)
             .map_err(|_| invalid())
     } else {
         let created = u32::from_be_bytes(
@@ -148,6 +162,27 @@ impl Context {
             p.spki,
             p.created,
             until,
+        )
+    }
+
+    fn new_managed(
+        bytes: &[u8],
+        device: &AccountFingerprint,
+        signer: Arc<dyn rustls::sign::SigningKey>,
+        root: std::path::PathBuf,
+    ) -> io::Result<Self> {
+        let now = u32::try_from(now()).map_err(|_| invalid())?;
+        let auth =
+            contacts::validate_certificate_device(bytes, device, now).map_err(|_| invalid())?;
+        Self::build(
+            bytes,
+            signer,
+            root,
+            sdk_fp(auth.primary),
+            sdk_fp(auth.device),
+            auth.spki,
+            auth.created,
+            auth.until,
         )
     }
 
@@ -245,6 +280,7 @@ impl Context {
             root,
             primary,
             device,
+            local_certificate: bytes.to_vec(),
             until: u64::from(until).min((start.unix_timestamp() + 86400) as u64),
         })
     }
@@ -358,130 +394,90 @@ impl Peer {
 pub(crate) const REVOCATIONS: &str = "OTIRevocationsV1";
 
 impl Peer {
-    /// Only the managed same-account discovery channel carries public updates.
-    /// Recheck both endpoints after merging, before sending a reply or publishing a peer.
+    /// The AirDrop identity model keeps contact public-key records locally.
+    /// It does not exchange revocation lists during discovery.
     pub(crate) async fn sync(
         self,
         data: Option<&plist::Value>,
-        send: bool,
+        _send: bool,
     ) -> io::Result<Option<plist::Value>> {
-        let ctx = local().ok_or_else(invalid)?;
-        if ctx.primary != self.account {
-            return if data.is_none() {
-                Ok(None)
-            } else {
-                Err(invalid())
-            };
+        if data.is_some() {
+            return Err(invalid());
         }
-        let (sdk::Fingerprint::V6(account), sdk::Fingerprint::V6(_)) = (self.account, self.device)
-        else {
-            return if data.is_none() {
-                Ok(None)
-            } else {
-                Err(invalid())
-            };
-        };
-        let mut updates = Vec::new();
-        if let Some(value) = data {
-            let records = value.as_array().ok_or_else(invalid)?;
-            if records.len() > profile::SYNC_LIMIT {
-                return Err(invalid());
-            }
-            for record in records {
-                let bytes = record.as_data().ok_or_else(invalid)?;
-                if !(1..=65536).contains(&bytes.len()) {
-                    return Err(invalid());
-                }
-                updates.push(bytes.to_vec());
-            }
-        }
-        static SLOTS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(2);
-        let permit = SLOTS.try_acquire().map_err(|_| invalid())?;
-        tokio::task::spawn_blocking(move || {
-            let _permit = permit;
-            profile::merge_revocations(&ctx.root, &account, &updates)?;
-            if !self.current() {
-                return Err(invalid());
-            }
-            if !send {
-                return Ok(None);
-            }
-            let batch = profile::revocation_batch(&ctx.root, &account)?;
-            Ok((!batch.is_empty())
-                .then(|| plist::Value::Array(batch.into_iter().map(plist::Value::Data).collect())))
-        })
-        .await
-        .map_err(|_| invalid())?
+        Ok(None)
     }
 
     pub fn current(self) -> bool {
         now() < self.until
-            && local().is_some_and(|ctx| {
-                !profile::locally_revoked_raw(
-                    &ctx.root,
-                    fp_bytes(&self.account),
-                    fp_bytes(&self.device),
-                )
-            })
     }
 }
 // Only returned after SDK validation, TLS binding and the remote Ready byte.
-struct Binding(OnceLock<Peer>);
+struct Binding {
+    peer: OnceLock<Peer>,
+    root: std::path::PathBuf,
+    local: sdk::Fingerprint,
+    local_certificate: Vec<u8>,
+}
 impl sdk::CertificateValidator for Binding {
     fn validate(
         &self,
         peer: &sdk::Presentation<'_>,
-        _: u64,
+        now: u64,
     ) -> Result<sdk::ValidBinding, sdk::Error> {
-        let (account, device, spki, created, until) = match peer.device {
-            sdk::Fingerprint::V6(device) => {
-                let p = profile::inspect(peer.certificate).map_err(|_| sdk::Error::Certificate)?;
-                if p.device_fp != device {
-                    return Err(sdk::Error::Binding);
+        let primary_account =
+            contacts::certificate_primary(peer.certificate).map_err(|_| sdk::Error::Certificate)?;
+        let primary = sdk_fp(primary_account);
+        let device = account_fp(&peer.device);
+        let checked = if primary == self.local {
+            contacts::validate_certificate_device(&self.local_certificate, &device, now as u32)
+        } else if let Some(contact) = contacts::get_contact(&self.root, &primary_account)
+            .map_err(|_| sdk::Error::Certificate)?
+        {
+            let mut certificate = contact.certificate;
+            if contact.auto_update
+                && certificate != peer.certificate
+                && contacts::validate_certificate_device(peer.certificate, &device, now as u32)
+                    .is_ok()
+            {
+                if contacts::import_contact(&self.root, peer.certificate, None, Some(true)).is_ok()
+                {
+                    certificate = peer.certificate.to_vec();
                 }
-                let State::Active { until } = p.state else {
-                    return Err(sdk::Error::Binding);
-                };
-                (
-                    sdk::Fingerprint::V6(p.primary_fp),
-                    sdk::Fingerprint::V6(p.device_fp),
-                    p.spki,
-                    p.created,
-                    until,
-                )
             }
-            sdk::Fingerprint::V4(device) => {
-                let p = external::inspect_v4(peer.certificate, None, &device)
-                    .map_err(|_| sdk::Error::Certificate)?;
-                if !matches!(p.primary, AccountFingerprint::V4(_)) {
-                    return Err(sdk::Error::Binding);
-                }
-                (
-                    sdk_fp(p.primary),
-                    sdk_fp(p.device),
-                    p.spki,
-                    p.created,
-                    p.until,
-                )
-            }
+            contacts::validate_certificate_device(&certificate, &device, now as u32)
+        } else {
+            // Strangers still prove possession of a valid [A] subkey; they are
+            // only listed as strangers and require the normal transfer policy.
+            contacts::validate_certificate_device(peer.certificate, &device, now as u32)
         };
-        self.0
+        let auth = checked.map_err(|_| sdk::Error::Binding)?;
+        if auth.primary != primary_account
+            || auth.device != device
+            || u64::from(auth.created) > now
+            || u64::from(auth.until) <= now
+        {
+            return Err(sdk::Error::Binding);
+        }
+        let account = sdk_fp(auth.primary);
+        let device = sdk_fp(auth.device);
+        self.peer
             .set(Peer {
                 account,
                 device,
-                until: until.into(),
+                until: auth.until.into(),
             })
             .map_err(|_| sdk::Error::Binding)?;
         Ok(sdk::ValidBinding {
             account,
             device,
-            spki,
-            valid_from: created.into(),
-            valid_until: until.into(),
+            spki: auth.spki,
+            valid_from: auth.created.into(),
+            valid_until: auth.until.into(),
             last_refresh: None,
         })
     }
 }
+
 fn session(state: &CommonState) -> io::Result<Session> {
     if state.is_handshaking()
         || state.alpn_protocol() != Some(sdk::ALPN)
@@ -550,22 +546,26 @@ async fn exchange_with(
     let permit = CHECKS.try_acquire().map_err(|_| invalid())?;
     let root = ctx.root.clone();
     let primary = ctx.primary;
+    let local_certificate = ctx.local_certificate.clone();
     let (verified, decision) = tokio::task::spawn_blocking(move || {
         let _permit = permit;
-        let binding = Binding(OnceLock::new());
+        let binding = Binding {
+            peer: OnceLock::new(),
+            root: root.clone(),
+            local: primary,
+            local_certificate: local_certificate.clone(),
+        };
         let (relationship, decision) = sdk::evaluate(&session, &binding, &frame, now(), &policy)?;
-        let peer = binding.0.into_inner().ok_or(sdk::Error::Binding)?;
-        if now() >= peer.until
-            || profile::locally_revoked_raw(&root, fp_bytes(&peer.account), fp_bytes(&peer.device))
-        {
+        let peer = binding.peer.into_inner().ok_or(sdk::Error::Binding)?;
+        if now() >= peer.until {
             return Err(sdk::Error::Binding);
         }
         if inbound && !super::allowed(None) && relationship != sdk::Relationship::SameAccount {
-            if !nekodrop_openpgp_account::contacts::verified_raw(
-                &root,
-                fp_bytes(&primary),
-                fp_bytes(&peer.account),
-            ) {
+            if contacts::get_contact(&root, &account_fp(&peer.account))
+                .ok()
+                .flatten()
+                .is_none()
+            {
                 return Err(sdk::Error::Binding);
             }
         }
@@ -582,15 +582,7 @@ async fn exchange_with(
     }
     io.write_all(&[2]).await?;
     io.flush().await?;
-    if io.read_u8().await? != 2
-        || !ctx.current()
-        || now() >= verified.until
-        || profile::locally_revoked_raw(
-            &ctx.root,
-            fp_bytes(&verified.account),
-            fp_bytes(&verified.device),
-        )
-    {
+    if io.read_u8().await? != 2 || !ctx.current() || now() >= verified.until {
         return Err(invalid());
     }
     Ok(verified)

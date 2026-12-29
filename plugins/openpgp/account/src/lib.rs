@@ -14,6 +14,7 @@ pub mod enrollment;
 pub mod external;
 pub mod fingerprint;
 pub mod history;
+pub mod managed;
 pub mod primary;
 pub mod profile;
 #[cfg(windows)]
