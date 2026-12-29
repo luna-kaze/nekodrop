@@ -115,7 +115,7 @@ pub fn bind_local(
 }
 
 #[cfg(any(windows, test))]
-fn bind(
+pub(crate) fn bind(
     enrollment: &Enrollment,
     vault: &AdminVault,
     admin: &AdminKey,

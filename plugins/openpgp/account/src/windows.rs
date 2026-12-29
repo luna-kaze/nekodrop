@@ -42,6 +42,10 @@ impl Pending {
         }
     }
 
+    pub(crate) fn enrollment_signer(&self) -> io::Result<Arc<dyn SigningKey>> {
+        self.reference.as_ref().ok_or(io::ErrorKind::InvalidInput)?.open(&self.public)
+    }
+
     pub fn public_key(&self) -> &PublicSubkey { &self.public }
 
     /// The persistence callback must be atomic and user-private. It is never

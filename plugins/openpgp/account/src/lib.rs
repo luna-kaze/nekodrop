@@ -10,6 +10,7 @@ use zeroize::Zeroizing;
 pub mod admin;
 pub mod contacts;
 pub mod device;
+pub mod enrollment;
 pub mod history;
 pub mod profile;
 #[cfg(windows)]
