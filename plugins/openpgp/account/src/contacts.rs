@@ -142,6 +142,30 @@ pub fn validate_certificate_device(
     })
 }
 
+/// Latest `[A]` binding timestamp and subkey count. Used to order same-account
+/// certificate updates without trusting a peer-supplied revision field.
+pub fn certificate_revision(certificate: &[u8]) -> io::Result<(u32, usize)> {
+    let (cert, _, _) = parse_certificate(certificate)?;
+    let primary_fp = cert.primary_key.fingerprint();
+    let primary_key_id = cert.primary_key.legacy_key_id();
+    let mut latest = 0;
+    for sub in &cert.public_subkeys {
+        for sig in &sub.signatures {
+            if sig.typ() == Some(pgp::packet::SignatureType::SubkeyBinding) {
+                let (issued, _) = crate::external::binding_window(
+                    sig,
+                    sub.key.created_at().as_secs(),
+                    &primary_fp,
+                    primary_key_id,
+                )
+                .map_err(|_| invalid())?;
+                latest = latest.max(issued);
+            }
+        }
+    }
+    Ok((latest, cert.public_subkeys.len()))
+}
+
 fn contact_dir(root: &Path, primary: &Fingerprint) -> PathBuf {
     root.join("contacts-v2").join(primary.to_string())
 }

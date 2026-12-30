@@ -15,7 +15,7 @@ use rustls::{
 };
 use std::{
     io,
-    sync::{Arc, OnceLock},
+    sync::{Arc, Mutex, OnceLock},
     time::Duration,
 };
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
@@ -24,11 +24,32 @@ pub(crate) struct Context {
     root: std::path::PathBuf,
     pub client: Arc<ClientConfig>,
     pub server: Arc<ServerConfig>,
-    frame: Vec<u8>,
+    frame: Arc<Mutex<Vec<u8>>>,
     primary: sdk::Fingerprint,
     device: sdk::Fingerprint,
-    local_certificate: Vec<u8>,
+    local_certificate: Arc<Mutex<Vec<u8>>>,
+    managed: bool,
     until: u64,
+}
+
+fn presentation_frame(device: sdk::Fingerprint, certificate: &[u8]) -> io::Result<Vec<u8>> {
+    sdk::Presentation { device, certificate }.encode().map_err(|_| invalid())
+}
+
+fn write_public_certificate(root: &std::path::Path, bytes: &[u8]) -> io::Result<()> {
+    use std::io::Write;
+    let path = root.join("public.pgp");
+    let tmp = root.join(format!(".public-{:016x}.tmp", rand::random::<u64>()));
+    let result = (|| -> io::Result<()> {
+        let mut file = std::fs::File::create_new(&tmp)?;
+        file.write_all(bytes)?;
+        file.sync_all()?;
+        std::fs::rename(&tmp, &path)
+    })();
+    if result.is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
+    result
 }
 static LOCAL: OnceLock<Context> = OnceLock::new();
 fn invalid() -> io::Error {
@@ -162,6 +183,7 @@ impl Context {
             p.spki,
             p.created,
             until,
+            false,
         )
     }
 
@@ -183,6 +205,7 @@ impl Context {
             auth.spki,
             auth.created,
             auth.until,
+            true,
         )
     }
 
@@ -208,6 +231,7 @@ impl Context {
             p.spki,
             p.created,
             p.until,
+            false,
         )
     }
 
@@ -221,6 +245,7 @@ impl Context {
         spki: Vec<u8>,
         created: u32,
         until: u32,
+        managed: bool,
     ) -> io::Result<Self> {
         if now() >= u64::from(until) {
             return Err(invalid());
@@ -267,20 +292,16 @@ impl Context {
             .with_cert_resolver(resolver);
         server.alpn_protocols = client.alpn_protocols.clone();
         let _ = created;
-        let frame = sdk::Presentation {
-            device,
-            certificate: bytes,
-        }
-        .encode()
-        .map_err(|_| invalid())?;
+        let frame = presentation_frame(device, bytes)?;
         Ok(Self {
             client: Arc::new(client),
             server: Arc::new(super::tune_server(server)),
-            frame,
+            frame: Arc::new(Mutex::new(frame)),
             root,
             primary,
             device,
-            local_certificate: bytes.to_vec(),
+            local_certificate: Arc::new(Mutex::new(bytes.to_vec())),
+            managed,
             until: u64::from(until).min((start.unix_timestamp() + 86400) as u64),
         })
     }
@@ -416,7 +437,10 @@ struct Binding {
     peer: OnceLock<Peer>,
     root: std::path::PathBuf,
     local: sdk::Fingerprint,
-    local_certificate: Vec<u8>,
+    local_device: AccountFingerprint,
+    local_certificate: Arc<Mutex<Vec<u8>>>,
+    frame: Arc<Mutex<Vec<u8>>>,
+    managed: bool,
 }
 impl sdk::CertificateValidator for Binding {
     fn validate(
@@ -428,8 +452,35 @@ impl sdk::CertificateValidator for Binding {
             contacts::certificate_primary(peer.certificate).map_err(|_| sdk::Error::Certificate)?;
         let primary = sdk_fp(primary_account);
         let device = account_fp(&peer.device);
+        let mut local_certificate = self
+            .local_certificate
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
         let checked = if primary == self.local {
-            contacts::validate_certificate_device(&self.local_certificate, &device, now as u32)
+            if self.managed && peer.certificate != local_certificate.as_slice() {
+                let candidate_ok = contacts::validate_certificate_device(peer.certificate, &device, now as u32).is_ok()
+                    && contacts::validate_certificate_device(peer.certificate, &self.local_device, now as u32).is_ok();
+                let newer = match (
+                    contacts::certificate_revision(peer.certificate),
+                    contacts::certificate_revision(&local_certificate),
+                ) {
+                    (Ok(peer_rev), Ok(local_rev)) => peer_rev > local_rev,
+                    _ => false,
+                };
+                if candidate_ok
+                    && newer
+                    && write_public_certificate(&self.root, peer.certificate).is_ok()
+                {
+                    if let Ok(next) = presentation_frame(sdk_fp(self.local_device), peer.certificate) {
+                        *self.frame.lock().unwrap_or_else(|e| e.into_inner()) = next;
+                    }
+                    *self.local_certificate.lock().unwrap_or_else(|e| e.into_inner()) =
+                        peer.certificate.to_vec();
+                    local_certificate = peer.certificate.to_vec();
+                }
+            }
+            contacts::validate_certificate_device(&local_certificate, &device, now as u32)
         } else if let Some(contact) = contacts::get_contact(&self.root, &primary_account)
             .map_err(|_| sdk::Error::Certificate)?
         {
@@ -511,7 +562,8 @@ async fn exchange_with(
         return Err(invalid());
     }
     if !inbound {
-        io.write_all(&ctx.frame).await?;
+        let frame = ctx.frame.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        io.write_all(&frame).await?;
         io.flush().await?;
     }
     // Accept OTI/1 presentation frames with v4 (external) or v6 (managed) subkeys.
@@ -546,14 +598,20 @@ async fn exchange_with(
     let permit = CHECKS.try_acquire().map_err(|_| invalid())?;
     let root = ctx.root.clone();
     let primary = ctx.primary;
-    let local_certificate = ctx.local_certificate.clone();
+    let local_device = account_fp(&ctx.device);
+    let local_certificate = Arc::clone(&ctx.local_certificate);
+    let frame_state = Arc::clone(&ctx.frame);
+    let managed = ctx.managed;
     let (verified, decision) = tokio::task::spawn_blocking(move || {
         let _permit = permit;
         let binding = Binding {
             peer: OnceLock::new(),
             root: root.clone(),
             local: primary,
-            local_certificate: local_certificate.clone(),
+            local_device,
+            local_certificate,
+            frame: frame_state,
+            managed,
         };
         let (relationship, decision) = sdk::evaluate(&session, &binding, &frame, now(), &policy)?;
         let peer = binding.peer.into_inner().ok_or(sdk::Error::Binding)?;
@@ -578,7 +636,8 @@ async fn exchange_with(
         return Err(invalid());
     }
     if inbound {
-        io.write_all(&ctx.frame).await?;
+        let frame = ctx.frame.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        io.write_all(&frame).await?;
     }
     io.write_all(&[2]).await?;
     io.flush().await?;
