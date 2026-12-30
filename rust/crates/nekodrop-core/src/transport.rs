@@ -81,7 +81,15 @@ impl Launch {
     /// (GPL-3.0) and `nekodrop-plugin-host.exe` standalone, and falls back to
     /// standalone `nekodrop-<stem>.exe` when `nekodrop-engine.exe` is absent.
     pub fn resolve_command(&self) -> (PathBuf, Vec<String>) {
+        self.resolve_command_for(option_env!("NEKODROP_AIRDROP_COMPONENT_TEST") == Some("1"))
+    }
+
+    fn resolve_command_for(&self, component_test: bool) -> (PathBuf, Vec<String>) {
         if let Some(applet) = self.applet_name() {
+            if component_test && applet == "airdrop" {
+                // Let spawn report a missing worker; never test the installed applet.
+                return (self.app.join("nekodrop-airdrop-test.exe"), Vec::new());
+            }
             let unified = self.app.join("nekodrop-engine.exe");
             if unified.is_file() {
                 return (unified, vec![applet.to_string()]);
@@ -730,6 +738,36 @@ mod tests {
         }
         launch.name = "huaweishare".into();
         assert_eq!(launch.resolve_command(), (app.join("nekodrop-huaweishare.exe"), vec![]));
+    }
+
+    #[test]
+    fn airdrop_component_replacement_never_falls_back_to_unified_engine() {
+        let dir = tempfile::tempdir().unwrap();
+        let app = dir.path().to_owned();
+        let engine = app.join("nekodrop-engine.exe");
+        let worker = app.join("nekodrop-airdrop-test.exe");
+        std::fs::write(&engine, b"fixture").unwrap();
+        let mut launch = Launch {
+            name: "airdrop".into(),
+            app,
+            plugin: None,
+            events: broadcast::channel(1).0,
+            tasks: Default::default(),
+            gate: Default::default(),
+        };
+        assert!(!worker.is_file());
+        assert_eq!(launch.resolve_command_for(true), (worker.clone(), vec![]));
+        std::fs::write(&worker, b"fixture").unwrap();
+        assert_eq!(launch.resolve_command_for(true), (worker, vec![]));
+        assert_eq!(
+            launch.resolve_command_for(false),
+            (engine.clone(), vec!["airdrop".into()])
+        );
+        launch.name = "localsend".into();
+        assert_eq!(
+            launch.resolve_command_for(true),
+            (engine, vec!["localsend".into()])
+        );
     }
 
     #[test]

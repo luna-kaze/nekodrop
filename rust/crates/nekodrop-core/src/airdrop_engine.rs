@@ -156,12 +156,6 @@ pub fn is_multi_call_engine(binary: &Path) -> bool {
 /// Checks the installed binary, then release and debug builds relative to
 /// the repository root or the five-level client output directory in Engine.cs.
 pub fn find_engine_binary(app_root: &Path) -> Option<PathBuf> {
-    // This build replaces the desktop, not the shared service. Never fall
-    // back to the installed worker if the test worker is missing.
-    if option_env!("NEKODROP_AIRDROP_COMPONENT_TEST") == Some("1") {
-        let worker = app_root.join("nekodrop-airdrop-test.exe");
-        return worker.is_file().then_some(worker);
-    }
     let checkout = app_root.join("../../../../../rust/target");
     [
         app_root.join("nekodrop-engine.exe"),

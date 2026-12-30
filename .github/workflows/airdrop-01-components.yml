@@ -31,44 +31,46 @@ jobs:
           workspaces: rust
           shared-key: identity-package
           cache-bin: 'false'
-      - name: Compile only GPUI and the AirDrop worker
+      - name: Test worker selection
+        env:
+          CARGO_PROFILE_DEV_DEBUG: '0'
+        run: |
+          cargo test --manifest-path rust/Cargo.toml --locked `
+            -p nekodrop-core --lib transport::tests::
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Compile only the replacement desktop
         env:
           NEKODROP_AIRDROP_COMPONENT_TEST: '1'
         run: |
           cargo build --manifest-path rust/Cargo.toml --release --locked `
-            -p nekodrop-gpui -p nekodrop-airdrop
+            -p nekodrop-gpui
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          & ./rust/target/release/nekodrop-airdrop.exe --selftest
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-      - name: Package only the test components
+      - name: Package only the replacement desktop
         run: |
           $dir = 'airdrop-01-components'
           New-Item -ItemType Directory -Path $dir | Out-Null
           $ui = Join-Path $dir 'nekodrop.exe'
-          $worker = Join-Path $dir 'nekodrop-airdrop-test.exe'
           Copy-Item -LiteralPath 'rust/target/release/nekodrop-gpui.exe' $ui
-          Copy-Item -LiteralPath 'rust/target/release/nekodrop-airdrop.exe' `
-            $worker
           @(
-            'AirDrop phase 1 components for installed nekodrop 3.8.5 Preview.',
+            'AirDrop phase 1 desktop fix for installed nekodrop 3.8.5 Preview.',
             'Exit the installed desktop/tray first. Keep the service running.',
-            'Back up installed nekodrop.exe and the existing settings.',
-            'Copy nekodrop-airdrop-test.exe into the installation directory.',
+            'Keep the original nekodrop.exe backup safe; do not overwrite it.',
+            'Keep nekodrop-airdrop-test.exe from the first component build.',
             'Overwrite installed nekodrop.exe with the supplied nekodrop.exe.',
             'Start NekoDrop normally. No separate launcher is required.',
-            'The test desktop requires the test worker for AirDrop.',
+            'Verify the desktop starts nekodrop-airdrop-test.exe.',
             'Leave the service executable and firewall unchanged.',
-            'Rollback: exit the desktop, restore nekodrop.exe, remove worker.',
+            'Rollback: exit the desktop, restore the original nekodrop.exe.',
             ('CI commit: ' + $env:GITHUB_SHA)
           ) | Set-Content -LiteralPath (Join-Path $dir 'README.txt') `
             -Encoding ascii
-          Get-FileHash -LiteralPath $ui,$worker -Algorithm SHA256 |
+          Get-FileHash -LiteralPath $ui -Algorithm SHA256 |
             ForEach-Object { $_.Hash + '  ' + (Split-Path $_.Path -Leaf) } |
             Set-Content -LiteralPath (Join-Path $dir 'SHA256SUMS.txt') `
               -Encoding ascii
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: airdrop-01-replacement-3.8.5-x64
+          name: airdrop-01-desktop-fix-3.8.5-x64
           path: airdrop-01-components/
           retention-days: 14
           if-no-files-found: error
