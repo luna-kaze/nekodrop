@@ -434,6 +434,34 @@ mod tests {
         );
     }
 
+    #[test]
+    fn managed_device_extension_rejects_rollback_and_parallel_branches() {
+        let (key, spki) = software_p256();
+        let sign: DigestSign = Arc::new(move |digest| {
+            key.sign_prehash(digest)
+                .map(|sig: Signature| sig.to_der().as_bytes().to_vec())
+                .map_err(|_| Error::InvalidMaterial)
+        });
+        let base = create_certificate(&spki, Timestamp::now(), sign.clone()).unwrap();
+        let signer = signer_for_certificate(&base, sign).unwrap();
+        let now = Timestamp::now().as_secs();
+        let append = |cert: &[u8]| {
+            let (_, spki) = software_p256();
+            let key = crate::device::p256_device(&spki, Timestamp::now()).unwrap();
+            add_device(cert, &key, &signer, now + 86400).unwrap()
+        };
+        let original = append(&base);
+        let branch_a = append(&original);
+        let branch_b = append(&original);
+        let check = |old: &[u8], next: &[u8]| {
+            crate::contacts::is_device_extension(old, next, Timestamp::now().as_secs()).unwrap()
+        };
+        assert!(check(&original, &branch_a));
+        assert!(!check(&branch_a, &original));
+        assert!(!check(&branch_a, &branch_a));
+        assert!(!check(&branch_a, &branch_b));
+    }
+
     #[cfg(windows)]
     #[test]
     #[ignore = "creates and deletes a disposable TPM PCP P-256 primary key"]

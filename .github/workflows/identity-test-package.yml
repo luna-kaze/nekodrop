@@ -57,6 +57,12 @@ jobs:
             }
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           }
+      - name: Test standalone OpenPGP account crate
+        shell: pwsh
+        run: |
+          $account = 'plugins/openpgp/account/Cargo.toml'
+          cargo test --manifest-path $account --lib managed_device_extension
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Assemble standalone test package
         shell: pwsh
         run: |

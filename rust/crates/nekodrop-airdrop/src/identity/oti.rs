@@ -33,7 +33,24 @@ pub(crate) struct Context {
 }
 
 fn presentation_frame(device: sdk::Fingerprint, certificate: &[u8]) -> io::Result<Vec<u8>> {
-    sdk::Presentation { device, certificate }.encode().map_err(|_| invalid())
+    sdk::Presentation {
+        device,
+        certificate,
+    }
+    .encode()
+    .map_err(|_| invalid())
+}
+
+fn read_public_certificate(root: &std::path::Path) -> io::Result<Vec<u8>> {
+    use std::io::Read;
+    let mut bytes = Vec::new();
+    std::fs::File::open(root.join("public.pgp"))?
+        .take(65537)
+        .read_to_end(&mut bytes)?;
+    if !(1..=65536).contains(&bytes.len()) {
+        return Err(invalid());
+    }
+    Ok(bytes)
 }
 
 fn write_public_certificate(root: &std::path::Path, bytes: &[u8]) -> io::Result<()> {
@@ -62,6 +79,31 @@ pub(crate) fn local() -> Option<&'static Context> {
     LOCAL.get().filter(|c| c.current())
 }
 impl Context {
+    fn refresh_local_certificate(&self) -> io::Result<()> {
+        if !self.managed {
+            return Ok(());
+        }
+        let mut current = self
+            .local_certificate
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let saved = read_public_certificate(&self.root)?;
+        if saved != *current {
+            let auth = contacts::validate_certificate_device(
+                &saved,
+                &account_fp(&self.device),
+                now() as u32,
+            )?;
+            if sdk_fp(auth.primary) != self.primary {
+                return Err(invalid());
+            }
+            let frame = presentation_frame(self.device, &saved)?;
+            *self.frame.lock().unwrap_or_else(|e| e.into_inner()) = frame;
+            *current = saved;
+        }
+        Ok(())
+    }
+
     fn current(&self) -> bool {
         now() < self.until
     }
@@ -439,7 +481,7 @@ struct Binding {
     local: sdk::Fingerprint,
     local_device: AccountFingerprint,
     local_certificate: Arc<Mutex<Vec<u8>>>,
-    frame: Arc<Mutex<Vec<u8>>>,
+    pending_certificate: OnceLock<Vec<u8>>,
     managed: bool,
 }
 impl sdk::CertificateValidator for Binding {
@@ -459,24 +501,20 @@ impl sdk::CertificateValidator for Binding {
             .clone();
         let checked = if primary == self.local {
             if self.managed && peer.certificate != local_certificate.as_slice() {
-                let candidate_ok = contacts::validate_certificate_device(peer.certificate, &device, now as u32).is_ok()
-                    && contacts::validate_certificate_device(peer.certificate, &self.local_device, now as u32).is_ok();
-                let newer = match (
-                    contacts::certificate_revision(peer.certificate),
-                    contacts::certificate_revision(&local_certificate),
-                ) {
-                    (Ok(peer_rev), Ok(local_rev)) => peer_rev > local_rev,
-                    _ => false,
-                };
-                if candidate_ok
-                    && newer
-                    && write_public_certificate(&self.root, peer.certificate).is_ok()
+                let extension =
+                    contacts::is_device_extension(&local_certificate, peer.certificate, now as u32)
+                        .unwrap_or(false);
+                if extension
+                    && contacts::validate_certificate_device(
+                        peer.certificate,
+                        &self.local_device,
+                        now as u32,
+                    )
+                    .is_ok()
                 {
-                    if let Ok(next) = presentation_frame(sdk_fp(self.local_device), peer.certificate) {
-                        *self.frame.lock().unwrap_or_else(|e| e.into_inner()) = next;
-                    }
-                    *self.local_certificate.lock().unwrap_or_else(|e| e.into_inner()) =
-                        peer.certificate.to_vec();
+                    self.pending_certificate
+                        .set(peer.certificate.to_vec())
+                        .map_err(|_| sdk::Error::Binding)?;
                     local_certificate = peer.certificate.to_vec();
                 }
             }
@@ -561,6 +599,7 @@ async fn exchange_with(
     if !ctx.current() {
         return Err(invalid());
     }
+    ctx.refresh_local_certificate()?;
     if !inbound {
         let frame = ctx.frame.lock().unwrap_or_else(|e| e.into_inner()).clone();
         io.write_all(&frame).await?;
@@ -600,9 +639,8 @@ async fn exchange_with(
     let primary = ctx.primary;
     let local_device = account_fp(&ctx.device);
     let local_certificate = Arc::clone(&ctx.local_certificate);
-    let frame_state = Arc::clone(&ctx.frame);
     let managed = ctx.managed;
-    let (verified, decision) = tokio::task::spawn_blocking(move || {
+    let (verified, decision, pending_certificate) = tokio::task::spawn_blocking(move || {
         let _permit = permit;
         let binding = Binding {
             peer: OnceLock::new(),
@@ -610,7 +648,7 @@ async fn exchange_with(
             local: primary,
             local_device,
             local_certificate,
-            frame: frame_state,
+            pending_certificate: OnceLock::new(),
             managed,
         };
         let (relationship, decision) = sdk::evaluate(&session, &binding, &frame, now(), &policy)?;
@@ -627,7 +665,7 @@ async fn exchange_with(
                 return Err(sdk::Error::Binding);
             }
         }
-        Ok::<_, sdk::Error>((peer, decision))
+        Ok::<_, sdk::Error>((peer, decision, binding.pending_certificate.into_inner()))
     })
     .await
     .map_err(|_| invalid())?
@@ -643,6 +681,26 @@ async fn exchange_with(
     io.flush().await?;
     if io.read_u8().await? != 2 || !ctx.current() || now() >= verified.until {
         return Err(invalid());
+    }
+    if let Some(candidate) = pending_certificate {
+        let mut current = ctx
+            .local_certificate
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        // Recheck against disk and the latest in-process certificate under the
+        // same lock; never publish an update based on a stale snapshot.
+        if read_public_certificate(&ctx.root)? != *current {
+            return Err(invalid());
+        }
+        if *current != candidate {
+            if !contacts::is_device_extension(&current, &candidate, now() as u32)? {
+                return Err(invalid());
+            }
+            let frame = presentation_frame(ctx.device, &candidate)?;
+            write_public_certificate(&ctx.root, &candidate)?;
+            *ctx.frame.lock().unwrap_or_else(|e| e.into_inner()) = frame;
+            *current = candidate;
+        }
     }
     Ok(verified)
 }

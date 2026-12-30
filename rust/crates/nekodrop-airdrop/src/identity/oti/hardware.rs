@@ -273,20 +273,31 @@ async fn disposable_tpm_pair() {
         &device.device_fingerprint,
     )
     .unwrap();
-    let a = Context::new_managed(
-        &cert,
-        &main.device_fingerprint,
-        signer_a,
-        scratch.0.join("a"),
-    )
-    .unwrap();
+    let root_a = scratch.0.join("a");
+    let root_b = scratch.0.join("b");
+    std::fs::create_dir(&root_a).unwrap();
+    std::fs::create_dir(&root_b).unwrap();
+    write_public_certificate(&root_a, &cert).unwrap();
+    write_public_certificate(&root_b, &device.certificate).unwrap();
+    let a = Context::new_managed(&cert, &main.device_fingerprint, signer_a, root_a).unwrap();
     let b = Context::new_managed(
         &device.certificate,
         &device.device_fingerprint,
         signer_b,
-        scratch.0.join("b"),
+        root_b,
     )
     .unwrap();
+    let updated = managed::export_new_device(
+        &cert,
+        &main.primary_sealed,
+        &main.password_proof,
+        "admin-pw",
+        "device-pw",
+    )
+    .unwrap()
+    .updated_certificate;
+    // Simulate a main device signing a new binding while its worker is running.
+    write_public_certificate(&a.root, &updated).unwrap();
     assert_ne!(a.device, b.device);
     for (first, second) in [(&a, &b), (&b, &a)] {
         let (peer, remote) =
@@ -297,5 +308,7 @@ async fn disposable_tpm_pair() {
         assert_eq!(peer.device, second.device);
         assert_eq!(remote.device, first.device);
         assert_eq!(peer.account, first.primary);
+        assert_eq!(read_public_certificate(&b.root).unwrap(), updated);
     }
+    assert!(!contacts::is_device_extension(&updated, &cert, now() as u32).unwrap());
 }

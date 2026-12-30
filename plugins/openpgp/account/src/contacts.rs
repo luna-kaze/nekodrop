@@ -87,6 +87,16 @@ pub fn validate_certificate_device(
     now: u32,
 ) -> io::Result<AuthorizedDevice> {
     let (cert, primary, primary_until) = parse_certificate(certificate)?;
+    validate_parsed_device(&cert, primary, primary_until, device, now)
+}
+
+fn validate_parsed_device(
+    cert: &SignedPublicKey,
+    primary: Fingerprint,
+    primary_until: Option<u32>,
+    device: &Fingerprint,
+    now: u32,
+) -> io::Result<AuthorizedDevice> {
     if now < cert.primary_key.created_at().as_secs() {
         return Err(invalid());
     }
@@ -142,28 +152,22 @@ pub fn validate_certificate_device(
     })
 }
 
-/// Latest `[A]` binding timestamp and subkey count. Used to order same-account
-/// certificate updates without trusting a peer-supplied revision field.
-pub fn certificate_revision(certificate: &[u8]) -> io::Result<(u32, usize)> {
-    let (cert, _, _) = parse_certificate(certificate)?;
-    let primary_fp = cert.primary_key.fingerprint();
-    let primary_key_id = cert.primary_key.legacy_key_id();
-    let mut latest = 0;
-    for sub in &cert.public_subkeys {
-        for sig in &sub.signatures {
-            if sig.typ() == Some(pgp::packet::SignatureType::SubkeyBinding) {
-                let (issued, _) = crate::external::binding_window(
-                    sig,
-                    sub.key.created_at().as_secs(),
-                    &primary_fp,
-                    primary_key_id,
-                )
-                .map_err(|_| invalid())?;
-                latest = latest.max(issued);
-            }
-        }
+/// Managed exports append a new device without changing existing packets.
+/// Require that exact shape: timestamps do not establish an ordering between
+/// divergent certificates, and replacing a prefix could drop a revocation.
+pub fn is_device_extension(old: &[u8], candidate: &[u8], now: u32) -> io::Result<bool> {
+    let (old_cert, primary, _) = parse_certificate(old)?;
+    let (mut next, next_primary, expiry) = parse_certificate(candidate)?;
+    let count = old_cert.public_subkeys.len();
+    if next_primary != primary || next.public_subkeys.len() <= count {
+        return Ok(false);
     }
-    Ok((latest, cert.public_subkeys.len()))
+    for sub in &next.public_subkeys[count..] {
+        let device = Fingerprint::from_pgp(&sub.key.fingerprint()).ok_or_else(invalid)?;
+        validate_parsed_device(&next, next_primary, expiry, &device, now)?;
+    }
+    next.public_subkeys.truncate(count);
+    Ok(next.to_bytes().map_err(|_| invalid())? == old)
 }
 
 fn contact_dir(root: &Path, primary: &Fingerprint) -> PathBuf {
