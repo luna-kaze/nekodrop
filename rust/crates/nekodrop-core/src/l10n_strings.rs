@@ -293,6 +293,8 @@ pub static STRINGS: &[(&str, &str, &str)] = &[
     ("aid.plusContactKeyNeeded", "尚未保存应用专用密码，请先输入并保存。", "No app-specific password is saved. Enter and save one first."),
     ("aid.plusContactKeySaveFailed", "应用专用密码保存失败", "Could not save the app-specific password"),
     ("aid.tpmTitle", "TPM 凭据保护（实验性）", "TPM credential protection (experimental)"),
+    ("aid.fullVerification", "完整 AirDrop 身份验证（实验性）", "Full AirDrop verification (experimental)"),
+    ("aid.fullVerificationHint", "开启后联网检查证书状态。关闭后使用旧版识别，未验证的联系人需手动确认。", "Checks certificate status online. When off, legacy contact matches require manual approval."),
     ("aid.tpmOn", "此 Apple ID 已启用 TPM 保护", "TPM protection is enabled for this Apple ID"),
     ("aid.tpmEnable", "启用 TPM 保护", "Enable TPM protection"),
     ("aid.tpmHint", "绑定当前 Windows 用户和本机 TPM。重置 TPM 或更换电脑后需重新登录；要切回标准模式，请先退出此账户。", "Bound to this Windows user and TPM. Sign in again after a TPM reset or move. Sign out first to return to standard mode."),

@@ -59,12 +59,11 @@ impl AppleIdentity {
         allow: bool,
         receive: &str,
     ) -> &'static str {
-        if !allow {
-            "off"
-        } else if receive == "contacts" && apple_id_on && Self::present(out_dir) {
-            "contacts"
-        } else {
-            "everyone"
+        match receive {
+            _ if !allow => "off",
+            "contacts" if apple_id_on && Self::present(out_dir) => "contacts",
+            "contacts" | "off" => "off",
+            _ => "everyone",
         }
     }
 

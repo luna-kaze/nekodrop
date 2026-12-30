@@ -1085,6 +1085,8 @@
   "aid.plusNoFallback": "Désactiver le repli des en-têtes de requête",
   "aid.plusNoFallbackHint": "Utilise le profil sélectionné au lieu d’essayer des profils client plus anciens. Recommandé pour les comptes FIDO ou ADP.",
   "aid.tpmTitle": "Protection TPM des identifiants (expérimentale)",
+  "aid.fullVerification": "Vérification complète AirDrop (expérimental)",
+  "aid.fullVerificationHint": "Vérifie les certificats en ligne. Sinon, les contacts reconnus par l’ancienne méthode nécessitent une confirmation.",
   "aid.tpmOn": "La protection TPM est activée pour cet identifiant Apple",
   "aid.tpmEnable": "Activer la protection TPM",
   "aid.tpmHint": "Lié à cet utilisateur Windows et à ce TPM. Reconnectez-vous après une réinitialisation du TPM ou un changement de PC. Déconnectez-vous pour revenir au mode standard.",

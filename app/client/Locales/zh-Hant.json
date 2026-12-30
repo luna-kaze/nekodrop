@@ -1085,6 +1085,8 @@
   "aid.plusNoFallback": "停用請求標頭回退",
   "aid.plusNoFallbackHint": "僅使用本次選定的設定，失敗時不切換到舊版設定。使用 FIDO 或 ADP 的高級帳戶建議開啟。",
   "aid.tpmTitle": "TPM 憑證保護（實驗性）",
+  "aid.fullVerification": "完整 AirDrop 身分驗證（實驗性）",
+  "aid.fullVerificationHint": "開啟後連線檢查憑證狀態。關閉時使用舊版辨識，未驗證的聯絡人需手動確認。",
   "aid.tpmOn": "此 Apple ID 已啟用 TPM 保護",
   "aid.tpmEnable": "啟用 TPM 保護",
   "aid.tpmHint": "繫結目前 Windows 使用者與本機 TPM。重設 TPM 或更換電腦後請重新登入；若要切回標準模式，請先登出此帳號。",

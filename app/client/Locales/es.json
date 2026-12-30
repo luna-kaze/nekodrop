@@ -1085,6 +1085,8 @@
   "aid.plusNoFallback": "Desactivar el respaldo de encabezados de solicitud",
   "aid.plusNoFallbackHint": "Mantiene el perfil seleccionado en lugar de probar perfiles de cliente más antiguos. Recomendado para cuentas FIDO o ADP.",
   "aid.tpmTitle": "Protección TPM de credenciales (experimental)",
+  "aid.fullVerification": "Verificación completa de AirDrop (experimental)",
+  "aid.fullVerificationHint": "Comprueba los certificados en línea. Si se desactiva, los contactos detectados por el método anterior requieren confirmación.",
   "aid.tpmOn": "La protección TPM está activa para esta cuenta de Apple",
   "aid.tpmEnable": "Activar la protección TPM",
   "aid.tpmHint": "Vinculado a este usuario de Windows y a este TPM. Inicia sesión de nuevo al restablecer el TPM o cambiar de equipo. Cierra sesión antes de volver al modo estándar.",

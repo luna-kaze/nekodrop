@@ -152,7 +152,6 @@ impl Ui {
                                 if let Some(on) = ui.options.get_mut(10) {
                                     *on = false;
                                 }
-                                ui.contacts = false;
                                 L::t("aid.removedLocal")
                             }
                             "appleid_enable_tpm" => v["warning"].as_str().map(str::to_owned).unwrap_or_else(|| L::t("prefs.done")),

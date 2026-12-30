@@ -1085,6 +1085,8 @@
   "aid.plusNoFallback": "요청 헤더 폴백 사용 안 함",
   "aid.plusNoFallbackHint": "이전 클라이언트 프로필을 시도하지 않고 선택한 프로필을 유지합니다. FIDO 또는 ADP 계정에 권장합니다.",
   "aid.tpmTitle": "TPM 자격 증명 보호(실험적)",
+  "aid.fullVerification": "AirDrop 전체 신원 확인(실험적 기능)",
+  "aid.fullVerificationHint": "온라인으로 인증서 상태를 확인합니다. 끄면 기존 방식으로 인식한 연락처는 직접 승인해야 합니다.",
   "aid.tpmOn": "이 Apple ID에 TPM 보호가 활성화되었습니다",
   "aid.tpmEnable": "TPM 보호 켜기",
   "aid.tpmHint": "현재 Windows 사용자와 TPM에 연결됩니다. TPM을 초기화하거나 PC를 바꾸면 다시 로그인하세요. 표준 모드로 돌아가려면 먼저 로그아웃하세요.",

@@ -53,6 +53,7 @@ pub struct AirdropOptions {
     pub service_id: String,
     pub media_format: String,
     pub apple_id_on: bool,
+    pub airdrop_full_verification: bool,
     pub receive: String,
     pub preserve_timestamps: bool,
     /// Optional Apple ID identity directory containing `certificate.der`,
@@ -90,6 +91,7 @@ impl AirdropOptions {
             service_id: settings.service_id.clone(),
             media_format: settings.media_format.clone(),
             apple_id_on: settings.apple_id_on,
+            airdrop_full_verification: settings.airdrop_full_verification,
             receive: settings.receive.clone(),
             preserve_timestamps,
             identity_dir,
@@ -191,6 +193,10 @@ pub fn build_launch_spec(binary: PathBuf, options: &AirdropOptions) -> AirdropLa
 
     let mut env = Vec::new();
     env.push((
+        "NEKODROP_AIRDROP_FULL_VERIFICATION".to_string(),
+        if options.airdrop_full_verification { "1" } else { "0" }.to_string(),
+    ));
+    env.push((
         "NEKODROP_SERVICE_ID".to_string(),
         options.service_id.clone(),
     ));
@@ -207,6 +213,10 @@ pub fn build_launch_spec(binary: PathBuf, options: &AirdropOptions) -> AirdropLa
         "split" => env.push(("NEKODROP_MEDIA_MODE".to_string(), "split".to_string())),
         _ => {}
     }
+    // Signing out or losing a profile must not widen a saved receive policy.
+    if options.receive == "contacts" {
+        env.push(("NEKODROP_RECEIVE".into(), "contacts".into()));
+    }
     if options.apple_id_on {
         if let Some(dir) = options.identity_dir.as_deref() {
             let protected = dir.parent().is_some_and(crate::identity::is_tpm_profile);
@@ -218,14 +228,9 @@ pub fn build_launch_spec(binary: PathBuf, options: &AirdropOptions) -> AirdropLa
                     "NEKODROP_IDENTITY".to_string(),
                     dir.to_string_lossy().into_owned(),
                 ));
-                env.push((
-                    "NEKODROP_RECEIVE".to_string(),
-                    if options.receive == "contacts" {
-                        "contacts".to_string()
-                    } else {
-                        "everyone".to_string()
-                    },
-                ));
+                if options.receive != "contacts" {
+                    env.push(("NEKODROP_RECEIVE".into(), "everyone".into()));
+                }
             }
         }
     }
@@ -812,6 +817,7 @@ mod tests {
             service_id: "0123456789ab".into(),
             media_format: "original".into(),
             apple_id_on: true,
+            airdrop_full_verification: true,
             receive: "contacts".into(),
             preserve_timestamps: true,
             identity_dir: Some(id_dir.clone()),
@@ -831,7 +837,8 @@ mod tests {
             ]
         );
         let env: std::collections::HashMap<_, _> = spec.env.into_iter().collect();
-        assert_eq!(env.len(), 5);
+        assert_eq!(env.len(), 6);
+        assert_eq!(env["NEKODROP_AIRDROP_FULL_VERIFICATION"], "1");
         assert_eq!(env["NEKODROP_SERVICE_ID"], "0123456789ab");
         assert_eq!(env["NEKODROP_PRESERVE_TIMESTAMPS"], "1");
         assert_eq!(env["NEKODROP_MEDIA_MODE"], "original");
@@ -853,6 +860,7 @@ mod tests {
         opts.ask = true;
         opts.media_format = "compatible".into();
         opts.apple_id_on = false;
+        opts.airdrop_full_verification = false;
         opts.preserve_timestamps = false;
         let minimal = build_launch_spec("nekodrop-airdrop.exe".into(), &opts);
         assert_eq!(minimal.working_dir, Path::new("."));
@@ -860,6 +868,7 @@ mod tests {
         assert_eq!(
             minimal.env,
             [
+                ("NEKODROP_AIRDROP_FULL_VERIFICATION".into(), "0".into()),
                 ("NEKODROP_SERVICE_ID".into(), "0123456789ab".into()),
                 ("NEKODROP_PRESERVE_TIMESTAMPS".into(), "0".into()),
             ]
@@ -867,7 +876,19 @@ mod tests {
 
         opts.apple_id_on = true;
         fs::remove_file(id_dir.join("validation_record.cms")).unwrap();
-        assert_eq!(build_launch_spec(binary, &opts).env, minimal.env);
+        assert_eq!(build_launch_spec(binary.clone(), &opts).env, minimal.env);
+        opts.receive = "contacts".into();
+        opts.apple_id_on = false;
+        let signed_out = build_launch_spec(binary.clone(), &opts);
+        assert!(signed_out.env.contains(&("NEKODROP_RECEIVE".into(), "contacts".into())));
+        assert!(!signed_out.env.iter().any(|(k, _)| k == "NEKODROP_IDENTITY"));
+        opts.apple_id_on = true;
+        for dir in [opts.identity_dir.clone(), None] {
+            opts.identity_dir = dir;
+            let spec = build_launch_spec(binary.clone(), &opts);
+            assert!(spec.env.contains(&("NEKODROP_RECEIVE".into(), "contacts".into())));
+            assert!(!spec.env.iter().any(|(k, _)| k == "NEKODROP_IDENTITY"));
+        }
     }
 
     #[test]

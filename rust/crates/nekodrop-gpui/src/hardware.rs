@@ -632,6 +632,22 @@ impl Ui {
             controls=controls.child(row).child(at(31.,y+height+12.,490.,1.).bg(rgb(EDGE)));
             y+=height+28.;
         }
+        let title = L::t("aid.fullVerification");
+        let hint = forms::wrap_hint(cx, L::t("aid.fullVerificationHint"), 432.);
+        let lines = wrapped_height(cx, &hint, 432., 12.).max(17.) * 16. / 17.;
+        let height = lines + 24.;
+        let on = self.options.get(preferences::AIRDROP_VERIFY_OPTION).copied().unwrap_or(false);
+        let toggle = pages::toggle(482., y + height / 2. - 10., on, self.still);
+        controls = controls
+            .child(txt(31., y + 8., 438., title.clone(), 13., INK))
+            .child(copy(31., y + 24., 432., lines, hint))
+            .child(accessibility::toggle(click(toggle, 124100, cx, move |s, _, cx| {
+                if let Some(value) = s.options.get_mut(preferences::AIRDROP_VERIFY_OPTION) {
+                    *value = !*value;
+                    cx.notify();
+                }
+            }), title, on));
+        y += height + 28.;
         y -= 8.;
         let extent = y + 16.;
         d = d

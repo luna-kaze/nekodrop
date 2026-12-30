@@ -352,7 +352,7 @@ mod tests {
     fn l10n_self_test_and_formatting() {
         let (langs, count) = L::self_test().expect("all 10 locales valid");
         assert_eq!(langs, 10);
-        assert_eq!(count, 1116);
+        assert_eq!(count, 1118);
         for lang in ["zh", "en", "zh-Hant", "ja", "ko", "es", "fr", "ru", "uk", "th"] {
             assert!(L::t_for(lang, "wifi.unsupported.wapi").contains("WAPI-PSK"));
             assert!(L::t_for(lang, "wifi.unsupported.wapi").contains("WAPI-CERT"));

@@ -647,7 +647,6 @@ impl Ui {
         self.prefs.general.dragging_radius=None;
         self.prefs.shop.fields.open=None;
         self.prefs.hardware.open=None;
-        self.prefs.network.picking=false;
         self.prefs.general.targets.open=false;
         self.prefs.general.recording=false;
         self.language_open=None;

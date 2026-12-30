@@ -1089,6 +1089,8 @@
   "aid.plusNoFallback": "Disable request-header fallback",
   "aid.plusNoFallbackHint": "Keep the selected profile instead of trying older client profiles. Recommended for FIDO or ADP accounts.",
   "aid.tpmTitle": "TPM credential protection (experimental)",
+  "aid.fullVerification": "Full AirDrop verification (experimental)",
+  "aid.fullVerificationHint": "Checks certificate status online. When off, legacy contact matches require manual approval.",
   "aid.tpmOn": "TPM protection is enabled for this Apple ID",
   "aid.tpmEnable": "Enable TPM protection",
   "aid.tpmHint": "Bound to this Windows user and TPM. Sign in again after a TPM reset or move. Sign out first to return to standard mode.",

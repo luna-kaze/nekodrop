@@ -9,7 +9,8 @@ pub(super) const PLUS_OPTION: usize = 14;
 pub(super) const MTA_V1_OPTION: usize = 15;
 pub(super) const PLUS_NO_FALLBACK_OPTION: usize = 16;
 pub(super) const PLUS_APP_PASSWORD_OPTION: usize = 17;
-const KEYS: [&str; PLUS_APP_PASSWORD_OPTION + 1] = [
+pub(super) const AIRDROP_VERIFY_OPTION: usize = 18;
+const KEYS: [&str; AIRDROP_VERIFY_OPTION + 1] = [
     "Discoverable",
     "LocalSendOn",
     "QuickShareOn",
@@ -28,6 +29,7 @@ const KEYS: [&str; PLUS_APP_PASSWORD_OPTION + 1] = [
     "MtaV1On",
     "AppleIdPlusNoHeaderFallback",
     "AppleIdPlusAppPasswordContacts",
+    "AirdropFullVerification",
 ];
 const SHARING_MODULES: [&str; 7] = [
     "mta",
@@ -185,9 +187,6 @@ impl Ui {
                 patch["AppleIdUserAgent"] = json!(agent)
             }
         }
-        if !self.options.get(10).copied().unwrap_or(false) && self.state.contacts {
-            patch["Receive"] = json!("everyone");
-        }
         let mut commands=match self.prefs.hardware.commands(&self.state.wifi){
             Ok(v)=>v,
             Err(e)=>{self.prefs.message=e;return}
@@ -263,7 +262,7 @@ impl Ui {
         ), L::t(["set.discoverable","ls.on","qs.on","hw.on","mx.on","mta.on",
             "set.showSpeed","set.checkUpdates","set.previewUpdates","set.deleteInstaller",
             "aid.on","set.preserveTimestamps","set.autoCopyText","set.dragFloat",
-            "store.item.appleidplus","mtav1.on","aid.plusNoFallback","aid.plusContactAuth"][index]), on)
+            "store.item.appleidplus","mtav1.on","aid.plusNoFallback","aid.plusContactAuth","aid.fullVerification"][index]), on)
     }
 
     // Plus selects the helper and its options for the next sign-in or refresh.

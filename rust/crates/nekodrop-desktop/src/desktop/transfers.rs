@@ -16,7 +16,21 @@ use std::{
 };
 use uuid::Uuid;
 
-fn auto_accept_offer(protocol: &str, msg: &Value, mode: &str, remembered: bool) -> bool {
+fn auto_accept_offer(
+    protocol: &str,
+    msg: &Value,
+    mode: &str,
+    remembered: bool,
+    full_verification: bool,
+) -> bool {
+    if protocol == "airdrop" && full_verification {
+        return msg["waits"] == false
+            || (mode == "contacts"
+                && matches!(
+                    msg["appleRelationship"].as_str(),
+                    Some("contact" | "sameAccount")
+                ));
+    }
     let trusted = protocol == "xiaomi-lyra" && msg["trusted"] == true;
     // Public Xiaomi transfers are unauthenticated by design. Enabling
     // Everyone mode never bypasses this gate: they are stored automatically
@@ -871,7 +885,7 @@ impl Transfers {
                 let key = format!("{sender}|{model}");
                 // Only AirDrop offers are eligible for remembered sender rules.
                 // Failure to persist the menu must not interrupt the current offer.
-                if protocol == "airdrop" && s.recent_senders.first() != Some(&key) {
+                if protocol == "airdrop" && !s.airdrop_full_verification && s.recent_senders.first() != Some(&key) {
                     let mut recent = s.recent_senders.clone();
                     recent.retain(|v| v != &key);
                     recent.insert(0, key.clone());
@@ -880,9 +894,17 @@ impl Transfers {
                         eprintln!("saving recent senders: {e}");
                     }
                 }
-                let remembered = protocol == "airdrop" && s.always_accept.contains(&key);
+                let remembered = protocol == "airdrop"
+                    && !s.airdrop_full_verification
+                    && s.always_accept.contains(&key);
                 let waits = msg["waits"] != false;
-                let auto = auto_accept_offer(protocol, msg, &s.auto_accept_mode, remembered);
+                let auto = auto_accept_offer(
+                    protocol,
+                    msg,
+                    &s.auto_accept_mode,
+                    remembered,
+                    s.airdrop_full_verification,
+                );
                 if waits && auto {
                     core.protocol(
                         "transfer.answer",
@@ -899,7 +921,7 @@ impl Transfers {
                         what: what.clone(),
                         protocol: protocol.into(),
                         hero_image_path: icon.clone(),
-                        allow_always: protocol == "airdrop",
+                        allow_always: protocol == "airdrop" && !s.airdrop_full_verification,
                         title_text: if protocol == "airdrop" {
                             L::f("ask.title", &[&sender])
                         } else {
@@ -1433,7 +1455,9 @@ impl Transfers {
                     dismiss_ask(&request.token);
                     request.deferred = None;
                     request.receiving = true;
-                    if request.protocol == "airdrop" && a["alwaysAccept"] == true {
+                    if request.protocol == "airdrop" && a["alwaysAccept"] == true
+                        && !core.settings().map_err(err)?.airdrop_full_verification
+                    {
                         if let Some(ask) = self
                             .peers
                             .iter()
@@ -1523,41 +1547,59 @@ mod transfer_parity {
     fn huawei_auto_accept_requires_everyone() {
         let offer = json!({"waits": true, "contact": false});
         for protocol in ["huaweishare", "huawei"] {
-            assert!(auto_accept_offer(protocol, &offer, "everyone", false));
+            assert!(auto_accept_offer(protocol, &offer, "everyone", false, false));
             for mode in ["off", "contacts", ""] {
-                assert!(!auto_accept_offer(protocol, &offer, mode, false));
+                assert!(!auto_accept_offer(protocol, &offer, mode, false, false));
                 let flags = json!({"waits": true, "contact": true, "trusted": true});
-                assert!(!auto_accept_offer(protocol, &flags, mode, true));
+                assert!(!auto_accept_offer(protocol, &flags, mode, true, false));
             }
         }
-        assert!(!auto_accept_offer("unknown", &offer, "everyone", false));
+        assert!(!auto_accept_offer("unknown", &offer, "everyone", false, false));
     }
 
     #[test]
     fn public_xiaomi_only_auto_accepts_in_everyone_mode() {
         let public = json!({"public": true, "trusted": false, "waits": true});
-        assert!(auto_accept_offer("xiaomi-lyra", &public, "everyone", false));
+        assert!(auto_accept_offer("xiaomi-lyra", &public, "everyone", false, false));
         assert!(!auto_accept_offer(
             "xiaomi-lyra",
             &public,
             "contacts",
+            false,
             false
         ));
-        assert!(!auto_accept_offer("xiaomi-lyra", &public, "off", false));
+        assert!(!auto_accept_offer("xiaomi-lyra", &public, "off", false, false));
 
         let trusted = json!({"trusted": true, "waits": true});
         assert!(auto_accept_offer(
             "xiaomi-lyra",
             &trusted,
             "contacts",
+            false,
             false
         ));
-        assert!(!auto_accept_offer("xiaomi-lyra", &trusted, "off", false));
+        assert!(!auto_accept_offer("xiaomi-lyra", &trusted, "off", false, false));
 
         let local = json!({"waits": true});
-        assert!(auto_accept_offer("localsend", &local, "everyone", false));
-        assert!(!auto_accept_offer("localsend", &local, "contacts", false));
-        assert!(auto_accept_offer("airdrop", &local, "contacts", true));
+        assert!(auto_accept_offer("localsend", &local, "everyone", false, false));
+        assert!(!auto_accept_offer("localsend", &local, "contacts", false, false));
+        assert!(auto_accept_offer("airdrop", &local, "contacts", true, false));
+
+        // Full verification ignores legacy contact flags and saved names.
+        assert!(!auto_accept_offer("airdrop", &local, "contacts", true, true));
+        let hint = json!({"waits":true,"contact":true,"appleRelationship":"unknown"});
+        for mode in ["contacts", "everyone", "off"] {
+            assert!(!auto_accept_offer("airdrop", &hint, mode, true, true));
+        }
+        let verified = json!({"waits":true,"appleRelationship":"sameAccount"});
+        assert!(auto_accept_offer("airdrop", &verified, "contacts", false, true));
+        assert!(!auto_accept_offer("airdrop", &verified, "everyone", false, true));
+
+        // Disabling the experiment restores the legacy contact auto-accept.
+        assert!(!auto_accept_offer("airdrop", &local, "contacts", false, false));
+        assert!(auto_accept_offer("airdrop", &hint, "contacts", false, false));
+        assert!(auto_accept_offer("airdrop", &hint, "everyone", false, false));
+        assert!(!auto_accept_offer("airdrop", &hint, "off", false, false));
     }
 
     #[test]
